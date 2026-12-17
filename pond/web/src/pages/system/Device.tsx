@@ -40,7 +40,7 @@ import {
   kernelRecord,
   lastLines,
 } from "../../lib/crash";
-import { duration } from "../../lib/format";
+import { duration, utcTooltip } from "../../lib/format";
 import { DEFAULT_PRODUCT, PRODUCT_MAX, productField, productSlug } from "../../lib/product";
 import { reason } from "../../lib/read";
 import { z } from "../../lib/schemas";
@@ -351,7 +351,22 @@ function CrashCard() {
           <>
             <Facts
               rows={[
-                [t("system.crashWhen"), crashWhen(record.time_s, lang) ?? t("system.crashNoClock")],
+                [
+                  t("system.crashWhen"),
+                  (() => {
+                    const when = crashWhen(record.time_s, lang);
+                    if (!when || record.time_s == null) return t("system.crashNoClock");
+                    return (
+                      <time
+                        dateTime={new Date(record.time_s * 1000).toISOString()}
+                        title={utcTooltip(record.time_s)}
+                        className="cursor-help underline decoration-dotted underline-offset-2"
+                      >
+                        {when}
+                      </time>
+                    );
+                  })(),
+                ],
                 [
                   t("system.crashCause"),
                   <span key="cause" className="break-words font-mono text-xs">
