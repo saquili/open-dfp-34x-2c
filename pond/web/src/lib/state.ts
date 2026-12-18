@@ -304,21 +304,32 @@ export interface InternetView {
   /** The IPv6 prefix delegated to the host. */
   prefix: string | null;
   dns: string[];
+  /** True when the connection terminates on the stick with NAT (not handed to the host). */
+  routed: boolean;
 }
 
 export function session(live: Live | undefined): InternetView {
   const s = live?.settings;
   const all = sessions(live);
+  const ip = ipoes(live);
   const main = all.find((x) => x.handsOn) ?? all[0] ?? null;
-  const up = all.length > 0 && all.every((x) => x.up) && (!main?.handsOn || !!s?.pass);
+  const mainIp = ip.find((x) => x.up && x.ipv4) ?? ip[0] ?? null;
+  const configured = all.length + ip.length > 0;
+  const sessionsUp = all.every((x) => x.up) && (!main?.handsOn || !!s?.pass);
+  const ipoesUp = ip.every((x) => x.up);
+  const up = configured && sessionsUp && ipoesUp;
   return {
-    configured: all.length > 0,
+    configured,
     up,
-    count: all.length,
+    count: all.length + ip.length,
     main,
-    address: main?.handsOn && main.up ? (s?.pass?.address ?? null) : null,
-    prefix: all.find((x) => x.prefix && x.prefixHost)?.prefix ?? null,
-    dns: s?.dns ? s.dns.split(/\s+/).filter(Boolean) : [],
+    address: main?.handsOn && main.up ? (s?.pass?.address ?? null) : mainIp?.up ? mainIp.ipv4 : null,
+    prefix:
+      all.find((x) => x.prefix && x.prefixHost)?.prefix ??
+      ip.find((x) => x.up && x.prefix)?.prefix ??
+      null,
+    dns: s?.dns ? s.dns.split(/\s+/).filter(Boolean) : mainIp?.up ? mainIp.dns : [],
+    routed: (all.length === 0 && ip.length > 0) || (main != null && !main.handsOn),
   };
 }
 

@@ -64,6 +64,50 @@ describe("what the figures mean", () => {
     expect(session(both).up).toBe(true);
   });
 
+  it("reports an IPoE WAN connection when no PPPoE session is configured", () => {
+    const withIpoe = {
+      ...LIVE,
+      settings: {
+        ...LIVE.settings,
+        dns: "",
+        sessions: [],
+        ipoe: [
+          {
+            id: 1,
+            kind: "dhcp" as const,
+            vlan: "307",
+            gem: "auto",
+            mac: "00:00:5e:00:53:01",
+            family: "both" as const,
+            address: "",
+            gateway: "",
+            dns: "",
+            address6: "",
+            gateway6: "",
+            prefix6: "",
+            dev: "wan307",
+            gem_dev: "gem278",
+            up: true,
+            ipv4: "198.51.100.10/24",
+            router: "198.51.100.1",
+            dns_now: "198.51.100.53",
+            ipv6: null,
+            prefix: null,
+            lease: 3600,
+          },
+        ],
+      },
+    };
+    expect(session(withIpoe)).toMatchObject({
+      configured: true,
+      up: true,
+      count: 1,
+      address: "198.51.100.10/24",
+      dns: ["198.51.100.53"],
+      routed: true,
+    });
+  });
+
   it("puts the line rate and memory in plain terms", () => {
     expect(linkSpeed(2500, "en")).toBe("2.5 Gb/s");
     expect(linkSpeed(1000, "pl")).toBe("1 Gb/s");
