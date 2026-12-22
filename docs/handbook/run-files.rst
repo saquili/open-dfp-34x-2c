@@ -266,6 +266,9 @@ Private to one program or to onu-utils
    * - ``/run/onu-pdN.kept``
      - The copy of ``/run/dhcp6d/pdN`` that ``onu-apply`` keeps across a
        change of the sessions.
+   * - ``/run/onu-dnsN.kept``
+     - The IPv4 name servers session N last brought, which ``onu-apply``
+       hands on in place of a later session's when that one brings none.
    * - ``/run/onu-update/``
      - What ``onu-update`` read of each bank, ``bankN``: its SHA-256 and its
        signature, with a mark of what the bank held then, which ``onu-update
