@@ -97,7 +97,22 @@ Terminate-Request, then a PADT, so that the concentrator frees the session
 at once rather than after its echo timeout; a session that does not come up
 after its discovery gets a PADT too.
 
+A session that is up is watched: after ten seconds without a frame from the
+peer, pppoed sends it an LCP Echo-Request, and another every ten seconds,
+and when three in a row go unanswered, forty seconds after the peer's last
+frame, the session ends as above and netifd starts the next one. Any frame
+of the peer's, its own echo requests among them, counts as an answer. A
+concentrator that drops a session without a Terminate-Request or a PADT, or
+whose PADT is lost on the way, says nothing more on it: without the watch the
+session would look up for ever, and the address it brought would go on being
+handed to the host behind the stick, with no traffic through it, until a
+restart. A peer that negotiates IPCP or IPv6CP anew on a link that is up, or
+closes it, ends the session the same way: what it gave, the IPv4 address
+among it, may be gone, and the next session negotiates afresh.
+
 The tests run the negotiation against a peer in a child process, at the
 other end of a socket pair: both families, a peer that refuses our
 identifier, a peer that offers none, a peer without IPv6, a client without
-IPv6, a peer without IPv4, a client without IPv4, and a client told to stop.
+IPv6, a peer without IPv4, a client without IPv4, a client told to stop, a
+peer that answers the client's echo requests, one that stops answering, and
+one that negotiates IPCP anew.

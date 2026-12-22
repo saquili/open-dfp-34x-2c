@@ -41,6 +41,9 @@ enum scenario {
 	IPV6_ONLY, /* the peer protocol-rejects IPCP */
 	NO_IPV4_WANTED, /* the client does not want IPv4 */
 	STOPPED, /* both open, then the client is told to stop */
+	ECHOED, /* both open, and the peer answers the client's echo requests */
+	SILENT, /* both open, then the peer says nothing more */
+	IPCP_AGAIN, /* both open, then the peer negotiates IPCP anew */
 };
 
 static const uint8_t PEER_IID[PPP_IID_LEN] = { 2, 0, 0, 0, 0, 0, 0, 1 };
@@ -89,6 +92,8 @@ static void peer(int fd, enum scenario sc)
 	bool lcp_open = false, ncp_started = false, saw_term = false;
 	bool saw_v6_reject = false, naked_iid = false, sent_zero = false;
 	bool saw_v4_reject = false;
+	unsigned int echo_requests = 0;
+	uint32_t client_magic = 0;
 
 	peer_send(fd, PPP_PROTO_LCP, CP_CONF_REQ, 1, lcp_req, sizeof(lcp_req));
 	for (;;) {
@@ -110,12 +115,35 @@ static void peer(int fd, enum scenario sc)
 		const size_t olen = (size_t)pppoe_get16(f + 4) - 4;
 
 		if (proto == PPP_PROTO_LCP) {
-			if (code == CP_CONF_REQ)
+			if (code == CP_CONF_REQ) {
+				/* The client's magic number, for its echoes. */
+				for (size_t i = 0; i + 6 <= olen;
+				     i += opts[i + 1] ? opts[i + 1] : olen) {
+					if (opts[i] == LCP_OPT_MAGIC &&
+					    opts[i + 1] == 6)
+						client_magic = get32(opts + i + 2);
+				}
 				peer_send(fd, proto, CP_CONF_ACK, id, opts,
 					  olen);
-			else if (code == CP_TERM_REQ) {
+			} else if (code == CP_TERM_REQ) {
 				peer_send(fd, proto, CP_TERM_ACK, id, NULL, 0);
 				saw_term = true;
+			} else if (code == CP_ECHO_REQ) {
+				static const uint8_t magic[] = { 0x11, 0x22,
+								 0x33, 0x44 };
+
+				/* The client's magic number, and no more. */
+				if (olen != 4 || !client_magic ||
+				    get32(opts) != client_magic)
+					_exit(22);
+				echo_requests++;
+				if (sc == IPCP_AGAIN)
+					peer_send(fd, PPP_PROTO_IPCP,
+						  CP_CONF_REQ, 40, ipcp_req,
+						  sizeof(ipcp_req));
+				else if (sc != SILENT)
+					peer_send(fd, proto, CP_ECHO_REP, id,
+						  magic, sizeof(magic));
 			} else if (code == CP_CONF_ACK)
 				lcp_open = true;
 			else if (code == CP_PROTO_REJ &&
@@ -205,6 +233,15 @@ static void peer(int fd, enum scenario sc)
 		_exit(18);
 	if (sc == STOPPED && !saw_term)
 		_exit(19);
+	/* Answered, the client keeps asking; unanswered, it asks twice. */
+	if (sc == ECHOED && echo_requests < 3)
+		_exit(23);
+	if (sc == SILENT && echo_requests != 2)
+		_exit(24);
+	if (sc == IPCP_AGAIN && (echo_requests != 1 || !saw_term))
+		_exit(26);
+	if (sc != ECHOED && sc != SILENT && sc != IPCP_AGAIN && echo_requests)
+		_exit(25);
 	_exit(0);
 }
 
@@ -233,6 +270,12 @@ static int run(enum scenario sc, struct ppp_link *l)
 		err = ppp_run(l, 5) == -EINTR ? 0 : -EPROTO;
 		ppp_terminate(l);
 		pppoed_stop = 0;
+	}
+	if ((sc == ECHOED || sc == SILENT || sc == IPCP_AGAIN) && !err) {
+		l->echo_interval = 1;
+		l->echo_failures = 2;
+		err = ppp_run(l, sc == ECHOED ? 4 : 30);
+		ppp_terminate(l);
 	}
 	close(sv[0]);
 	waitpid(pid, &status, 0);
@@ -283,6 +326,16 @@ int main(void)
 
 	/* Told to stop, the client leaves the link at once and terminates it. */
 	CHECK(run(STOPPED, &l) == 0);
+
+	/*
+	 * A peer that answers keeps the link up for as long as it is kept; one
+	 * that stops answering has it end after two echo requests, a second
+	 * apart, and one more second.
+	 */
+	CHECK(run(ECHOED, &l) == 0);
+	CHECK(run(SILENT, &l) == -ETIMEDOUT);
+	/* A peer that negotiates IPCP anew on a link that is up ends it. */
+	CHECK(run(IPCP_AGAIN, &l) == -ECONNRESET);
 
 	/*
 	 * The MTU: the peer's MRU within what the session carries; with

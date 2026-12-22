@@ -92,7 +92,8 @@ static int print_usage(void)
 		"\n"
 		"  up        open a session: discovery, LCP, authentication, IPCP and\n"
 		"            IPv6CP; then put the addresses on the ppp interface and\n"
-		"            keep the link until the peer ends it, or for -k seconds.\n"
+		"            keep the link until the peer ends it or stops answering\n"
+		"            its echo requests, or for -k seconds.\n"
 		"            -4 leaves IPv6 out, -6 leaves IPv4 out.\n"
 		"            -f reads \"user secret\" from a file; -u and -p put the\n"
 		"            secret on the command line, where every process sees it.\n"
@@ -504,6 +505,8 @@ static int cmd_up(int argc, char **argv)
 		}
 	}
 
+	l.echo_interval = PPP_ECHO_INTERVAL;
+	l.echo_failures = PPP_ECHO_FAILURES;
 	err = ppp_run(&l, keep);
 	if (err == -EINTR)
 		PPPOED_INFO("stopping: the session ends");
