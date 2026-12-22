@@ -478,9 +478,9 @@ export function DevicePage() {
       <Columns>
         <Stack>
           <DeviceCard />
+          <CrashCard />
         </Stack>
         <Stack>
-          <CrashCard />
           <ClockCard />
           <Maintenance />
         </Stack>
