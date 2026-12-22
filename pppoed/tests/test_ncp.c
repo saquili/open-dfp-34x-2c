@@ -244,6 +244,39 @@ static int run(enum scenario sc, struct ppp_link *l)
 	return err;
 }
 
+/*
+ * An echo request of the peer's, then its Terminate-Ack, both there before
+ * ppp_terminate() reads: how many of the peer's frames it leaves unread, or -1
+ * when it sent no Terminate-Request.
+ */
+static int unread_after_terminate(void)
+{
+	static const uint8_t magic[] = { 0x11, 0x22, 0x33, 0x44 };
+	struct ppp_link l;
+	uint8_t f[PPP_CTRL_MAX];
+	int sv[2], unread = 0;
+
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) < 0)
+		return -1;
+	memset(&l, 0, sizeof(l));
+	l.sk = -1;
+	l.chfd = -1;
+	l.fd = sv[0];
+	peer_send(sv[1], PPP_PROTO_LCP, CP_ECHO_REQ, 7, magic, sizeof(magic));
+	peer_send(sv[1], PPP_PROTO_LCP, CP_TERM_ACK, 0xff, NULL, 0);
+
+	ppp_terminate(&l);
+	if (recv(sv[1], f, sizeof(f), MSG_DONTWAIT) != 6 ||
+	    pppoe_get16(f) != PPP_PROTO_LCP || f[2] != CP_TERM_REQ)
+		unread = -1;
+	else
+		while (recv(sv[0], f, sizeof(f), MSG_DONTWAIT) > 0)
+			unread++;
+	close(sv[0]);
+	close(sv[1]);
+	return unread;
+}
+
 int main(void)
 {
 	struct ppp_link l;
@@ -280,6 +313,9 @@ int main(void)
 	/* Asked for IPv6 alone, the client sends no IPCP and refuses the peer's. */
 	CHECK(run(NO_IPV4_WANTED, &l) == 0);
 	CHECK(!l.ipv4_up && l.ipv6_up);
+
+	/* Ending the link, the client reads past the peer's frames to its ack. */
+	CHECK(unread_after_terminate() == 0);
 
 	/* Told to stop, the client leaves the link at once and terminates it. */
 	CHECK(run(STOPPED, &l) == 0);

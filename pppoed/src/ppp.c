@@ -440,14 +440,27 @@ void ppp_terminate(struct ppp_link *l)
 {
 	uint8_t req[4] = { CP_TERM_REQ, 0xff, 0, 4 };
 	uint8_t body[PPP_CTRL_MAX];
+	const long deadline = pppoed_now_ms() + 1000;
 	uint16_t proto;
+	long left;
 
 	if (ppp_send(l, PPP_PROTO_LCP, req, 4) < 0)
 		return;
 
-	if (ppp_recv(l, &proto, body, sizeof(body), 1000) > 0 &&
-	    proto == PPP_PROTO_LCP && body[0] == CP_TERM_ACK)
-		PPPOED_INFO("link terminated, the peer acknowledged");
-	else
-		PPPOED_INFO("terminate sent");
+	/*
+	 * The peer has a second to acknowledge. What it sent before it read the
+	 * request, an echo request of its own say, may come first: pass over
+	 * it, and leave no Terminate-Ack unread behind it.
+	 */
+	while ((left = deadline - pppoed_now_ms()) > 0) {
+		const int n = ppp_recv(l, &proto, body, sizeof(body), (int)left);
+
+		if (n < 0)
+			break;
+		if (n > 0 && proto == PPP_PROTO_LCP && body[0] == CP_TERM_ACK) {
+			PPPOED_INFO("link terminated, the peer acknowledged");
+			return;
+		}
+	}
+	PPPOED_INFO("terminate sent");
 }
