@@ -209,6 +209,10 @@ int pppoe_terminate(int fd, const struct pppoe_session *s);
  * @ipv4_up: IPCP is open
  * @ipv6_up: IPv6CP is open
  * @peer_name: the peer's name
+ * @echo_interval: the seconds without a frame from the peer after which
+ *	ppp_run() sends it an LCP Echo-Request, and between those; 0 for none
+ * @echo_failures: the Echo-Requests in a row the peer may leave unanswered
+ *	before ppp_run() takes the link for dead
  */
 struct ppp_link {
 	int sk;
@@ -227,7 +231,19 @@ struct ppp_link {
 	uint8_t iid_local[PPP_IID_LEN], iid_peer[PPP_IID_LEN];
 	bool ipv4_up, ipv6_up;
 	char peer_name[64];
+	unsigned int echo_interval, echo_failures;
 };
+
+/*
+ * The watch pppoed keeps on a link that is up: an LCP Echo-Request after ten
+ * seconds without a word from the peer, and the link ends once three in a
+ * row go unanswered, forty seconds after the peer's last frame. A
+ * concentrator that drops a session without a Terminate-Request or a PADT, or
+ * whose PADT is lost, says nothing more on it; without the watch the session
+ * would look up for ever.
+ */
+#define PPP_ECHO_INTERVAL 10
+#define PPP_ECHO_FAILURES 3
 
 /* Open the kernel's side of a session: the PPPoE socket, its channel and a unit. */
 int ppp_open(const struct pppoe_session *s, struct ppp_link *l);
@@ -272,7 +288,10 @@ extern volatile sig_atomic_t pppoed_stop;
 
 /*
  * Keep the link: answer echo requests until the peer ends it, @seconds pass
- * or pppoed_stop is set.
+ * or pppoed_stop is set, and ask the peer for its own as @l's echo_interval
+ * and echo_failures say. Returns 0, -EINTR, -ETIMEDOUT for a peer that stopped
+ * answering, -ECONNRESET for one that negotiates IPCP or IPv6CP anew or
+ * closes it, or another negative errno for a link the kernel ended.
  */
 int ppp_run(struct ppp_link *l, unsigned int seconds);
 
