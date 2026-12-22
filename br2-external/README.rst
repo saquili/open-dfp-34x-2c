@@ -115,7 +115,7 @@ gcc 14.4.0              C only; no C++, no Fortran, one library set (no
 binutils 2.44
 uClibc-ng 1.0.59        static and shared libraries, no threads, the stack
                         protector on (see below)
-Linux 6.18.64 headers   those of ``linux/`` (see below)
+Linux 6.18.70 headers   those of ``linux/`` (see below)
 ======================= ======================================================
 
 ``BR2_REPRODUCIBLE`` is on, and binutils is configured with
@@ -146,7 +146,7 @@ and packs it. What it runs is, in effect::
     export OPEN_DFP_34X_2C_KERNEL_ARCHIVE=$(tools/kernel-archive/kernel-archive)
     export GIT_CEILING_DIRECTORIES=$PWD
     export BR2_DL_DIR=$PWD/build/dl
-    br=build/buildroot/buildroot-2025.02.20
+    br=build/buildroot/buildroot-2025.02.21
     make -C $br O=$PWD/build/toolchain BR2_EXTERNAL=$PWD/br2-external \
         toolchain_defconfig
     make -C build/toolchain
@@ -169,7 +169,7 @@ packed, is ``build/toolchain/host``. What each line is for:
   happens to be checked out (``-g`` and its abbreviated id, or the description
   of the nearest tag when there is one, and ``-dirty`` after an uncommitted
   change), so the toolchain would differ from one commit to the next. With it
-  the version is ``2025.02.20`` whatever the checkout (the output of
+  the version is ``2025.02.21`` whatever the checkout (the output of
   ``make -C build/toolchain printvars VARS=BR2_VERSION_FULL`` shows it).
 * ``BR2_DL_DIR`` is the download cache. Buildroot fetches the sources of the
   toolchain itself and checks each against the hash it carries: gcc, binutils,
@@ -209,7 +209,7 @@ the ``linux/`` tree of the checked-out commit, and declares the series as
 is ``file://$(OPEN_DFP_34X_2C_KERNEL_ARCHIVE)``; ``external.mk`` stops a build
 that does not set the variable. The sysroot then holds
 ``usr/include/linux/pon.h`` and both files of the pairs that differ only in
-case, and ``usr/include/linux/version.h`` says 6.18.64.
+case, and ``usr/include/linux/version.h`` says 6.18.70.
 
 Buildroot does not check a hash for a custom archive. The archive's name carries
 the id of the ``linux/`` tree it was made from, so that the download cache,
