@@ -37,7 +37,8 @@
 #include "applyutil.h"
 #include "sha256.h"
 
-static void pass_lease(int n, const char *addr, const char *dev, const char *peer);
+static void pass_lease(int n, const char *addr, const char *dev, const char *peer,
+		       const char *dns);
 static void pass_lease_down(int n);
 
 static char *session_gem(int n, char *out)
@@ -67,6 +68,26 @@ static char *fact_of(int n, const char *fact, char *out)
 	char path[PATH_MAX];
 
 	return cat_val(PATHF(path, "%s/%d/%s", SESSIONS, n, fact), out);
+}
+
+/*
+ * The IPv4 name servers of session $1, for what it hands on: those it
+ * brought, which /run/onu-dnsN.kept keeps, or those of an earlier session of
+ * it when this one brought none, so that a lease always carries name servers
+ * once a session of the account has given some. A session gives them in
+ * IPCP, and a concentrator may leave them out.
+ */
+char *session_dns(int n, char *out)
+{
+	char kept[PATH_MAX], v[VAL];
+
+	PATHF(kept, "%s/run/onu-dns%d.kept", g_root, n);
+	if (*fact_of(n, "dns", out)) {
+		if (strcmp(cat_val(kept, v), out))
+			write_line(kept, out);
+		return out;
+	}
+	return cat_val(kept, out);
 }
 
 /*
@@ -138,7 +159,8 @@ static void session_net(int n, const char *dev, const char *fam, int pass, int r
  * What session $1 brought, which pppoed wrote in /run/session/N, handed on as
  * its role, in /run/session/N/role, says: in the role "pass" or "routed" the
  * address goes to the host, by the stick's default route or by the session's
- * own table; "pass" gives the stick's name servers. With "pd" the delegated
+ * own table, with the session's name servers (session_dns()); "pass" makes
+ * them the stick's. With "pd" the delegated
  * IPv6 prefix goes to the host by dhcp6d. netifd runs it for each event of the
  * session's interface, once a time; what is handed on already stays as it is.
  */
@@ -161,7 +183,11 @@ static void session_brought(int n)
 		char dns[VAL], peer[VAL], conn[VAL];
 
 		write_line(PATHF(path, "%s/up", d), addr);
-		fact_of(n, "dns", dns);
+		if (!*session_dns(n, dns))
+			log_msg("session %d brought no name servers, nor did one before it", n);
+		else if (!*fact_of(n, "dns", v))
+			log_msg("session %d brought no name servers: those of its last session go on",
+				n);
 		if (!strcmp(role, "pass")) {
 			PATHF(path, "%s/run/onu-dns", g_root);
 			if (*dns)
@@ -170,7 +196,7 @@ static void session_brought(int n)
 				rm_f(path);
 		}
 		if (!strcmp(role, "pass") || !strcmp(role, "routed"))
-			pass_lease(n, addr, dev, fact_of(n, "peer", peer));
+			pass_lease(n, addr, dev, fact_of(n, "peer", peer), dns);
 		/*
 		 * Its networks' devices get its name servers, and what is
 		 * forwarded to them comes in by its interface, to its address.
@@ -209,6 +235,9 @@ static void session_lost(int n)
 	}
 	if (!strcmp(role, "pass") || !strcmp(role, "routed"))
 		pass_lease_down(n);
+	/* The stick's name servers were the session's: none while it is down. */
+	if (!strcmp(role, "pass"))
+		rm_f(PATHF(path, "%s/run/onu-dns", g_root));
 	rm_f(PATHF(path, "%s/%d/up", SESSIONS, n));
 	/*
 	 * Its forwards go with its interface, whose name the next session to
@@ -276,9 +305,13 @@ static void pass_net(int n, const char *addr, const char *lan, const char *gw)
 /*
  * The address $2 of session $1, whose link is $3, handed down: a host route
  * to it on the session's link to the host, and a DHCP server there that
- * leases it alone, as a /32 with the stick as the gateway, the session's name
- * servers and its MTU. A lease runs for a minute: the router asks again
+ * leases it alone, as a /32 with the stick as the gateway, the name servers
+ * $5 and the session's MTU. A lease runs for a minute: the router asks again
  * before it ends, so it finds a new address of a new session that soon. The
+ * server forgets the lease of another address, and stays silent when the
+ * router asks to renew it (udhcpd answers a renewal of a lease it does not
+ * hold with nothing): the router's lease of the old address runs out within
+ * the minute, and it asks for the new one. The
  * gateway is the concentrator's address $4, as a router that made the
  * session itself would have it, and the stick answers ARP for it on the link
  * without taking it: a packet to it goes on into the session, so that the
@@ -287,10 +320,11 @@ static void pass_net(int n, const char *addr, const char *lan, const char *gw)
  * either way. A session other than main_pass() routes what comes from its
  * address by a table of its own, through its link.
  */
-static void pass_lease(int n, const char *addr, const char *dev, const char *peer)
+static void pass_lease(int n, const char *addr, const char *dev, const char *peer,
+		       const char *dns)
 {
 	char lan[VAL], name[VAL + 8], path[PATH_MAX], leases[PATH_MAX], conf[PATH_MAX];
-	char v[VAL], mtu[VAL], dns[VAL];
+	char v[VAL], mtu[VAL];
 	struct buf b = { 0 };
 	const char *gw = LINK_ADDRESS;
 
@@ -306,7 +340,6 @@ static void pass_lease(int n, const char *addr, const char *dev, const char *pee
 		gw = peer;
 	pass_net(n, addr, lan, gw);
 	cat_val(PATHF(path, "%s/%s/mtu", NET, dev), mtu);
-	fact_of(n, "dns", dns);
 	buf_printf(&b, "interface %s\nstart %s\nend %s\nmax_leases 1\n", lan, addr, addr);
 	buf_printf(&b, "lease_file %s\npidfile %s/udhcpd-%s.pid\n", leases, RUN, lan);
 	buf_printf(&b, "opt subnet 255.255.255.255\nopt router %s\n", gw);

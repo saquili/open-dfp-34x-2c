@@ -348,10 +348,27 @@ out:
 
 volatile sig_atomic_t pppoed_stop;
 
+/* An LCP Echo-Request with the identifier @id: our magic number, no data. */
+static void echo_request(struct ppp_link *l, uint8_t id)
+{
+	uint8_t req[8] = { CP_ECHO_REQ, id, 0, 8 };
+
+	req[4] = (uint8_t)(l->magic >> 24);
+	req[5] = (uint8_t)(l->magic >> 16);
+	req[6] = (uint8_t)(l->magic >> 8);
+	req[7] = (uint8_t)l->magic;
+	if (ppp_send(l, PPP_PROTO_LCP, req, sizeof(req)) < 0)
+		PPPOED_DEBUG("echo request %u not sent", id);
+	else
+		PPPOED_DEBUG("echo request %u sent", id);
+}
+
 int ppp_run(struct ppp_link *l, unsigned int seconds)
 {
 	uint8_t body[PPP_CTRL_MAX];
-	unsigned long elapsed = 0;
+	unsigned long elapsed = 0, quiet = 0;
+	unsigned int unanswered = 0;
+	uint8_t echo_id = 0;
 
 	for (;;) {
 		uint16_t proto;
@@ -365,12 +382,31 @@ int ppp_run(struct ppp_link *l, unsigned int seconds)
 		n = ppp_recv(l, &proto, body, sizeof(body), 1000);
 		if (n == -ETIMEDOUT) {
 			elapsed += 1000;
+			quiet += 1000;
+			/*
+			 * The peer has said nothing for a while: ask it for an
+			 * echo, and take the link for dead when it answered
+			 * none of the last ones.
+			 */
+			if (l->echo_interval && quiet >= l->echo_interval * 1000UL) {
+				if (unanswered >= l->echo_failures) {
+					PPPOED_WARN("the peer answered none of %u echo requests",
+						    unanswered);
+					return -ETIMEDOUT;
+				}
+				echo_request(l, ++echo_id);
+				unanswered++;
+				quiet = 0;
+			}
 			continue;
 		}
 		if (n == -EINTR)
 			return -EINTR;
 		if (n < 0)
 			return n;
+		/* Any frame of the peer's says that it is there. */
+		quiet = 0;
+		unanswered = 0;
 		if (n < 4)
 			continue;
 
@@ -396,6 +432,9 @@ int ppp_run(struct ppp_link *l, unsigned int seconds)
 				PPPOED_DEBUG("echo request %u answered", id);
 				break;
 			}
+			case CP_ECHO_REP:
+				PPPOED_DEBUG("echo reply %u", id);
+				break;
 			case CP_TERM_REQ: {
 				uint8_t ack[4] = { CP_TERM_ACK, id, 0, 4 };
 
@@ -415,10 +454,23 @@ int ppp_run(struct ppp_link *l, unsigned int seconds)
 			}
 		} else if (proto == PPP_PROTO_IPCP ||
 			   (proto == PPP_PROTO_IPV6CP && l->ipv6_up)) {
-			PPPOED_DEBUG(
-				"%s in the network phase, code %u, ignored",
-				proto == PPP_PROTO_IPCP ? "IPCP" : "IPv6CP",
-				body[0]);
+			const char *ncp = proto == PPP_PROTO_IPCP ? "IPCP" : "IPv6CP";
+
+			/*
+			 * The peer negotiates the protocol anew, or closes it:
+			 * what it gave, the IPv4 address among it, may be gone,
+			 * and pppoed takes nothing new on a link that is up. The
+			 * session ends, and the next one negotiates afresh.
+			 */
+			if (body[0] == CP_CONF_REQ || body[0] == CP_TERM_REQ) {
+				if (body[0] == CP_CONF_REQ)
+					PPPOED_INFO("the peer negotiates %s anew", ncp);
+				else
+					PPPOED_INFO("the peer closes %s", ncp);
+				return -ECONNRESET;
+			}
+			PPPOED_DEBUG("%s in the network phase, code %u, ignored", ncp,
+				     body[0]);
 		} else {
 			uint8_t rej[PPP_CTRL_MAX];
 			const size_t len = (size_t)n < sizeof(rej) - 6 ?
@@ -440,14 +492,27 @@ void ppp_terminate(struct ppp_link *l)
 {
 	uint8_t req[4] = { CP_TERM_REQ, 0xff, 0, 4 };
 	uint8_t body[PPP_CTRL_MAX];
+	const long deadline = pppoed_now_ms() + 1000;
 	uint16_t proto;
+	long left;
 
 	if (ppp_send(l, PPP_PROTO_LCP, req, 4) < 0)
 		return;
 
-	if (ppp_recv(l, &proto, body, sizeof(body), 1000) > 0 &&
-	    proto == PPP_PROTO_LCP && body[0] == CP_TERM_ACK)
-		PPPOED_INFO("link terminated, the peer acknowledged");
-	else
-		PPPOED_INFO("terminate sent");
+	/*
+	 * The peer has a second to acknowledge. What it sent before it read the
+	 * request, an echo request of its own say, may come first: pass over
+	 * it, and leave no Terminate-Ack unread behind it.
+	 */
+	while ((left = deadline - pppoed_now_ms()) > 0) {
+		const int n = ppp_recv(l, &proto, body, sizeof(body), (int)left);
+
+		if (n < 0)
+			break;
+		if (n > 0 && proto == PPP_PROTO_LCP && body[0] == CP_TERM_ACK) {
+			PPPOED_INFO("link terminated, the peer acknowledged");
+			return;
+		}
+	}
+	PPPOED_INFO("terminate sent");
 }

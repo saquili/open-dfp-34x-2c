@@ -517,7 +517,13 @@ by its whole path where procd starts it.
    address on the link, ``169.254.0.1``. The gateway is given as a
    classless static route too (RFC 3442),
    with the session's name servers and MTU and leases of a minute, so that
-   the router finds the address of a new session within one. The stick routes
+   the router finds the address of a new session within one: the server
+   forgets the lease of the old address and leaves the router's renewal of it
+   unanswered, and a session that ends takes the server down with it, so the
+   router's lease of an address whose session is gone runs out. A session
+   that brings no name servers hands on those of the session before it
+   (``/run/onu-dnsN.kept``), so that a lease carries name servers once a
+   session of the account gave some. The stick routes
    the address there with a host route, until the session ends, and forwards
    from the link only what comes from that address, by a strict reverse-path
    check (BCP 38). netifd holds the links, their addresses and checks
