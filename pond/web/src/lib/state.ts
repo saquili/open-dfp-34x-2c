@@ -290,21 +290,21 @@ export function ipoes(live: Live | undefined): IpoeView[] {
   }));
 }
 
-/** The stick's sessions in sum: what the host gets from them. */
+/** The stick's connections in sum: what the host gets from them, or the stick keeps. */
 export interface InternetView {
-  /** The stick has accounts: it holds PPPoE sessions. */
+  /** The stick has connections: PPPoE sessions, IPoE ones, or both. */
   configured: boolean;
-  /** Every session is up, and the address handed on is out. */
+  /** Every connection is up, and the address handed on is out. */
   up: boolean;
   count: number;
   /** The session that hands its IPv4 address to the host. */
   main: SessionView | null;
-  /** The public address handed to the host. */
+  /** The public address: handed to the host, or kept by the stick when it is routed. */
   address: string | null;
   /** The IPv6 prefix delegated to the host. */
   prefix: string | null;
   dns: string[];
-  /** True when the connection terminates on the stick with NAT (not handed to the host). */
+  /** The address stays on the stick: it is not handed to the host. */
   routed: boolean;
 }
 
@@ -318,12 +318,14 @@ export function session(live: Live | undefined): InternetView {
   const sessionsUp = all.every((x) => x.up) && (!main?.handsOn || !!s?.pass);
   const ipoesUp = ip.every((x) => x.up);
   const up = configured && sessionsUp && ipoesUp;
+  /* The address the stick keeps: a session's own, else that of an IPoE connection. */
+  const kept = (main?.up ? main.ipv4 : null) ?? (mainIp?.up ? mainIp.ipv4 : null);
   return {
     configured,
     up,
     count: all.length + ip.length,
     main,
-    address: main?.handsOn && main.up ? (s?.pass?.address ?? null) : mainIp?.up ? mainIp.ipv4 : null,
+    address: main?.handsOn ? (main.up ? (s?.pass?.address ?? null) : null) : kept,
     prefix:
       all.find((x) => x.prefix && x.prefixHost)?.prefix ??
       ip.find((x) => x.up && x.prefix)?.prefix ??
