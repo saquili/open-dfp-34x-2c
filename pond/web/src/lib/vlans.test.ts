@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import { BRIDGE, LIVE, NETWORK } from "../mocks/fixture";
-import { vlanMatrix, vlanPaths } from "./vlans";
+import { linkRole, vlanMatrix, vlanPaths } from "./vlans";
 
 describe("the VLANs on the ports", () => {
   const m = vlanMatrix(NETWORK, BRIDGE, LIVE, [
@@ -45,6 +45,54 @@ describe("the VLANs on the ports", () => {
     expect(row(420)?.peer).toBe(200);
     expect(row(200)?.peer).toBe(420);
     expect(row(420)?.role).toBe("bridged");
+  });
+
+  it("marks an IPoE WAN VLAN with an IPv4 address as a session, not management", () => {
+    const wan = {
+      name: "wan307",
+      ifindex: 99,
+      kind: "vlan",
+      lower: "gem278",
+      vlan: 307,
+      master: null,
+      operstate: "up" as const,
+      admin_up: true,
+      mtu: 1500,
+      mac: "00:00:5e:00:53:01",
+      addresses: [{ family: "ipv4" as const, address: "198.51.100.10/24", link_local: false }],
+    };
+    const live = {
+      ...LIVE,
+      settings: {
+        ...LIVE.settings,
+        ipoe: [
+          {
+            id: 1,
+            kind: "dhcp" as const,
+            vlan: "307",
+            gem: "auto",
+            mac: "00:00:5e:00:53:01",
+            family: "both" as const,
+            address: "",
+            gateway: "",
+            dns: "",
+            address6: "",
+            gateway6: "",
+            prefix6: "",
+            dev: "wan307",
+            gem_dev: "gem278",
+            up: true,
+            ipv4: "198.51.100.10/24",
+            router: "198.51.100.1",
+            dns_now: "",
+            ipv6: null,
+            prefix: null,
+            lease: 3600,
+          },
+        ],
+      },
+    };
+    expect(linkRole(wan, live)).toBe("session");
   });
 });
 

@@ -11,7 +11,7 @@
  */
 
 import type { Bridge, Link, Live, Network } from "../api/types";
-import { sessions } from "./state";
+import { ipoes, sessions } from "./state";
 
 /** How a VLAN crosses a port: tagged, untagged, untagged and the port's own (PVID). */
 export type Member = "tagged" | "untagged" | "pvid";
@@ -36,7 +36,8 @@ export interface VlanMatrix {
 /** What a VLAN interface of the stick's own is for. */
 export function linkRole(l: Link, live: Live | undefined): VlanRole {
   if (l.name === live?.settings?.pass?.lan) return "handover";
-  if (sessions(live).some((x) => x.dev === l.name)) return "session";
+  if (sessions(live).some((x) => x.dev === l.name) || ipoes(live).some((x) => x.dev === l.name))
+    return "session";
   return l.addresses.some((a) => a.family === "ipv4" && !a.link_local) ? "management" : "other";
 }
 
