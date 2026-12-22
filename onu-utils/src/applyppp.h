@@ -9,6 +9,7 @@
 #include "applyutil.h"
 
 void iface_event(void);
+char *session_dns(int n, char *out);
 void accounts_to_pppoed(int only);
 void sessions_down(void);
 void sessions_sync(void);

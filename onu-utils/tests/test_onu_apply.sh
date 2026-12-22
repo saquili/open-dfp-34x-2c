@@ -185,10 +185,11 @@ setup() {
 	done
 	EOF
 	chmod +x "$T/hold"
-	# pppoed opens IPv4, or IPv6 alone when told -6, and holds it.
+	# pppoed opens IPv4, or IPv6 alone when told -6, and holds it. Its IPv4
+	# line is that of $T/up4 when a test puts one there.
 	printf '#!/bin/sh\necho "pppoed $*" >>"$LOG"\ncase " $* " in\n%s\n%s\nesac\nexec "%s"\n' \
 		'*" -6 "*) echo "up6 ppp1 local fe80::2 peer fe80::1 session 18" ;;' \
-		'*) echo "up ppp0 local 192.0.2.2 peer 192.0.2.1 session 17 dns 198.51.100.53 -" ;;' \
+		"*) cat \"$T/up4\" 2>/dev/null || echo \"up ppp0 local 192.0.2.2 peer 192.0.2.1 session 17 dns 198.51.100.53 -\" ;;" \
 		"$T/hold" >"$T/bin/pppoed"
 	# A wait of a fraction of a second, as for onu-apply's lock, is real.
 	printf '#!/bin/sh\ncase $1 in 0.*) exec %s "$1" ;; esac\nexit 0\n' "$REAL_SLEEP" >"$T/bin/sleep"
@@ -729,6 +730,40 @@ check '"$MODE_SCRIPT" status | grep -q "^session 1 on wan410 (ipv4), up on ppp0,
 # its route and the proxy ARP entry with netifd's part.
 drop 1
 check 'logged "^onu-net del pass-1$"'
+# The next session brings another address, and no name servers: the lease
+# moves to the new address at once, with the name servers of the session
+# before, and the server forgets the lease of the old one, whose renewal it
+# leaves unanswered (udhcpd): the router's lease runs out within its minute.
+U=$ONU_ROOT/run/udhcpd-lan36.conf
+echo "up ppp0 local 192.0.2.66 peer 192.0.2.65 session 19 dns - -" >"$T/up4"
+echo "a lease of 192.0.2.2" >"$ONU_ROOT/run/udhcpd-lan36.leases"
+: >"$LOG"
+drop 1
+check 'logged "^procd stop udhcpd-lan36$"'
+check 'grep -qx "start 192.0.2.66" "$U" && grep -qx "end 192.0.2.66" "$U"'
+check '! grep -qw "192[.]0[.]2[.][12]" "$U"'
+check 'grep -qx "opt router 192.0.2.65" "$U"'
+check 'grep -qx "opt dns 198.51.100.53" "$U"'
+check '[ ! -s "$ONU_ROOT/run/udhcpd-lan36.leases" ]'
+check 'logged "^udhcpd -f $U$"'
+check '[ "$(cat "$ONU_ROOT/run/onu-pass")" = 192.0.2.66 ]'
+check '[ "$(cat "$ONU_ROOT/run/onu-dns")" = 198.51.100.53 ]'
+check 'has pass-1 "route: interface=lan36 target=192.0.2.66/32"'
+check 'logged "session 1 brought no name servers: those of its last session go on"'
+# The session ends and none comes up: nothing is leased any more, and the
+# stick has no name servers.
+: >"$STANDIN/held"
+: >"$LOG"
+: >"$STANDIN/drop1"
+soon '[ ! -e "$STANDIN/drop1" ]'
+soon '[ ! -e "$ONU_ROOT/run/session/1/pass" ]'
+check 'logged "^procd stop udhcpd-lan36$" && [ ! -e "$ONU_ROOT/run/onu-svc.d/udhcpd-lan36" ]'
+check '! logged "^udhcpd"'
+check '[ ! -e "$ONU_ROOT/run/onu-pass" ] && [ ! -e "$ONU_ROOT/run/onu-dns" ]'
+check '[ ! -e "$ONU_ROOT/run/network.d/pass-1" ]'
+check '"$MODE_SCRIPT" status | grep -q "^session 1 on wan410 (ipv4)$"'
+rm "$STANDIN/held"
+told
 "$MODE_SCRIPT" stop 2>/dev/null
 check '[ ! -e "$ONU_ROOT/run/session/1" ]'
 check '[ ! -e "$ONU_ROOT/run/onu-pass" ]'
