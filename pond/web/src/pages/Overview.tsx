@@ -20,6 +20,7 @@ import {
   laneMode,
   linkSpeed,
   memory,
+  served,
   session,
   type Tone,
   thermal,
@@ -103,6 +104,8 @@ export function Overview() {
 
   const f = fibre(live);
   const s = session(live);
+  /* Without networks of its own the stick routes nothing: the address is only its own. */
+  const stays = t(served(live, "lans") ? "internet.staysRouter" : "internet.staysOnStick");
   const link = hostLink(live);
   const mem = memory(live);
   const th = thermal(live);
@@ -155,7 +158,7 @@ export function Overview() {
                   {s.prefix ?? "–"}
                 </dd>
                 <dd className="col-span-2 text-xs text-base-content/70">
-                  {t("overview.handedTo")}
+                  {s.routed ? stays : t("overview.handedTo")}
                 </dd>
               </dl>
             ) : (
