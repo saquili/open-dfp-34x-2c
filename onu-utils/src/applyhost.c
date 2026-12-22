@@ -134,8 +134,7 @@ void lan_dhcp(int n)
 		count = 512;
 	conn = lan_conn(n);
 	if (starts(conn, "pppoe:")) {
-		cat(PATHF(path, "%s/%ld/dns", SESSIONS, num_of(conn + 6)), &text);
-		words_split(&dns, buf_str(&text));
+		words_split(&dns, session_dns((int)num_of(conn + 6), v));
 	} else {
 		/* udhcpd gives IPv4 name servers alone. */
 		struct words all = { 0 };
