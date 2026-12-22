@@ -31,7 +31,7 @@ defaults:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    container: debian:trixie@sha256:f324c7ff54321e8d9c588493a20244965938ce0aa50bbd1022d38010e9ffc4b1
+    container: mirror.gcr.io/library/debian:trixie@sha256:f324c7ff54321e8d9c588493a20244965938ce0aa50bbd1022d38010e9ffc4b1
     timeout-minutes: 20
     steps:
       - name: Install the tools
