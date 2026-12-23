@@ -76,11 +76,13 @@ flash_eraseall "$r" && tar -xOf "$file" r 1<>"$r" || {
 	say "writing r$bank failed"
 	exit 3
 }
-[ "$(md5sum <"$k" | cut -d ' ' -f 1)" = "$K_MD5" ] || {
+set -- $(md5sum <"$k")
+[ "$1" = "$K_MD5" ] || {
 	say "k$bank does not read back as written"
 	exit 3
 }
-[ "$(md5sum <"$r" | cut -d ' ' -f 1)" = "$R_MD5" ] || {
+set -- $(md5sum <"$r")
+[ "$1" = "$R_MD5" ] || {
 	say "r$bank does not read back as written"
 	exit 3
 }
