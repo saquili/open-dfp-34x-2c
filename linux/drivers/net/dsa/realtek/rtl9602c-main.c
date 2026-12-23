@@ -440,9 +440,13 @@ static const struct {
 	const char *param;
 } rtl9602c_sds_tries[] = {
 	{ RTL9602C_SERDES_CTRL_MODE_2500BASEX, false, 1, "2500BaseX", "2500basex" },
+	{ RTL9602C_SERDES_CTRL_MODE_HSGMII | RTL9602C_SERDES_CTRL_PHY_MODE, false, 2,
+	  "HiSGMII", "hsgmii" },
 	{ RTL9602C_SERDES_CTRL_MODE_1000BASEX, true, 1,
 	  "1000BaseX with in-band negotiation", "1000basex-an" },
 	{ RTL9602C_SERDES_CTRL_MODE_1000BASEX, false, 12, "1000BaseX", "1000basex" },
+	{ RTL9602C_SERDES_CTRL_MODE_SGMII | RTL9602C_SERDES_CTRL_PHY_MODE, true, 2,
+	  "SGMII", "sgmii" },
 	{ RTL9602C_SERDES_CTRL_MODE_2500BASEX, true, 1,
 	  "2500BaseX with in-band negotiation", "2500basex-an" },
 };
@@ -489,23 +493,33 @@ void rtl9602c_serdes_init(struct rtl9602c_priv *p, u32 sds_mode)
 		     RTL9602C_SERDES_CTRL_PCIE | RTL9602C_SERDES_CTRL_MODE,
 		     RTL9602C_SERDES_CTRL_MODE_OFF);
 
-	/* The analog settings, the same for both modes. */
-	for (i = 0; i < ARRAY_SIZE(init); i++)
-		rtl9602c_w(p, init[i].off, init[i].val);
+	u32 base_mode = sds_mode & RTL9602C_SERDES_CTRL_MODE;
+	bool is_hsgmii = base_mode == RTL9602C_SERDES_CTRL_MODE_HSGMII;
+	bool is_2g5 = base_mode == RTL9602C_SERDES_CTRL_MODE_2500BASEX || is_hsgmii;
+
+	/*
+	 * Program 1000Base-X fiber PCS power-down and TX_MODE before analog
+	 * writes. In HiSGMII, the 1000Base-X PCS must be powered down (PDOWN=1)
+	 * and TX amplitude 0x215b4 uses 0x1564 (credit: AndreZiviani/odi-oss).
+	 */
+	rtl9602c_rmw(p, RTL9602C_SERDES_FIBER_CTRL, RTL9602C_SERDES_FIBER_CTRL_PDOWN,
+		     is_hsgmii ? RTL9602C_SERDES_FIBER_CTRL_PDOWN : 0);
+	rtl9602c_rmw(p, RTL9602C_SERDES_FIBER_TX, RTL9602C_SERDES_FIBER_TX_MODE,
+		     is_2g5 ? FIELD_PREP(RTL9602C_SERDES_FIBER_TX_MODE, 1) : 0);
+
+	for (i = 0; i < ARRAY_SIZE(init); i++) {
+		u32 val = init[i].val;
+
+		if (is_hsgmii && init[i].off == 0x0215b4)
+			val = 0x1564;
+		rtl9602c_w(p, init[i].off, val);
+	}
 
 	/* Restart the lane in the requested mode, its clock running. */
 	rtl9602c_rmw(p, RTL9602C_SERDES_CTRL,
 		     RTL9602C_SERDES_CTRL_PCIE | RTL9602C_SERDES_CTRL_CLK_STOP |
 		     RTL9602C_SERDES_CTRL_PHY_MODE | RTL9602C_SERDES_CTRL_MODE,
 		     sds_mode);
-
-	/*
-	 * Take the fibre PHY out of power-down, and set PATCH_DONE of the
-	 * embedded copper PHY, which is not the lane's. After the bootloader
-	 * both already read so on this board; whether either write is needed
-	 * is not verified.
-	 */
-	rtl9602c_rmw(p, RTL9602C_SERDES_FIBER_CTRL, RTL9602C_SERDES_FIBER_CTRL_PDOWN, 0);
 	rtl9602c_rmw(p, RTL9602C_GPHY_CTRL, 0, RTL9602C_GPHY_CTRL_PATCH_DONE);
 
 	/* A reset pulse for the lane. */
@@ -521,7 +535,7 @@ void rtl9602c_serdes_init(struct rtl9602c_priv *p, u32 sds_mode)
 	 * is the full rate when no tbf limits the port; in any other mode only
 	 * the enable is cleared.
 	 */
-	if (sds_mode == RTL9602C_SERDES_CTRL_MODE_2500BASEX) {
+	if (is_2g5) {
 		u32 rate = FIELD_GET(RTL9602C_SHAPE_PORT_CFG_RATE,
 				     rtl9602c_r(p, RTL9602C_SHAPE_PORT_CFG));
 
@@ -2262,8 +2276,11 @@ static void rtl9602c_phylink_fixed_state(struct dsa_switch *ds, int port,
 		 * to 1000BaseX back up in 2500BaseX (measured on this
 		 * board).
 		 */
-		state->speed = p->sds_mode == RTL9602C_SERDES_CTRL_MODE_1000BASEX ?
-			       SPEED_1000 : SPEED_2500;
+		state->speed = ((p->sds_mode & RTL9602C_SERDES_CTRL_MODE) ==
+				RTL9602C_SERDES_CTRL_MODE_2500BASEX ||
+				(p->sds_mode & RTL9602C_SERDES_CTRL_MODE) ==
+				RTL9602C_SERDES_CTRL_MODE_HSGMII) ?
+			       SPEED_2500 : SPEED_1000;
 		state->link = !!(rtl9602c_r(p, RTL9602C_SERDES_CTRL) &
 				 RTL9602C_SERDES_CTRL_LINK_UP);
 	} else {
