@@ -14,6 +14,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 TOOL = os.path.join(os.path.dirname(HERE), "vulns")
@@ -207,6 +208,33 @@ class Mongoose(unittest.TestCase):
     def test_ordering_is_numeric(self):
         rc, _, _ = run(["mongoose", "--header", self.header, "--latest", "7.3"])
         self.assertEqual(rc, 0)
+
+
+class Headers(unittest.TestCase):
+    def environment(self, token):
+        env = {k: v for k, v in os.environ.items() if k != "GITHUB_TOKEN"}
+        if token is not None:
+            env["GITHUB_TOKEN"] = token
+        return mock.patch.dict(os.environ, env, clear=True)
+
+    def test_token_goes_to_githubs_api(self):
+        with self.environment("t0ken"):
+            fields = vulns.headers(vulns.MONGOOSE_URL)
+        self.assertEqual(fields["Authorization"], "Bearer t0ken")
+        self.assertEqual(fields["User-Agent"], vulns.AGENT)
+
+    def test_token_goes_nowhere_else(self):
+        with self.environment("t0ken"):
+            for url in (vulns.RELEASES_URL, vulns.BUILDROOT_URL,
+                        "https://api.github.com.example/",
+                        "http://api.github.com/repos/cesanta/mongoose"):
+                self.assertNotIn("Authorization", vulns.headers(url), url)
+
+    def test_no_token(self):
+        for token in (None, ""):
+            with self.environment(token):
+                fields = vulns.headers(vulns.MONGOOSE_URL)
+            self.assertEqual(fields, {"User-Agent": vulns.AGENT})
 
 
 INDEX = """<a href="buildroot-2025.02.18.tar.xz">x</a>

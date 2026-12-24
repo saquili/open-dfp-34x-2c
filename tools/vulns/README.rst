@@ -33,6 +33,12 @@ fetched: kernel.org's ``releases.json``, the newest release of Mongoose from
 GitHub's API, and Buildroot's download index. It needs Python 3, standard
 library only.
 
+A ``GITHUB_TOKEN`` in the environment goes with the calls to GitHub's API, and
+to nothing else. Without one, the API counts the calls against the hourly
+allowance of the address they come from, which every job on a shared runner's
+address draws on; once it is spent, the API answers 403 and the check fails
+with no finding. The workflow hands the job its own token, which reads only.
+
 ``packages``
     Judges the JSON report of Buildroot's ``support/scripts/pkg-stats`` for the
     board's configuration, made with ``--nvd-path`` so that it holds each
