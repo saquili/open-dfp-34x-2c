@@ -30,8 +30,10 @@ npm       judges the advisories in the report of "npm audit --json" of the
           comes out, is a finding again.
 
 What is not given is fetched: kernel.org's releases.json, the release list of
-Mongoose on GitHub, Buildroot's download index. Each prints its report as
-Markdown on the standard output, for a person or a job's summary.
+Mongoose on GitHub, Buildroot's download index. A GITHUB_TOKEN in the
+environment goes with the calls to GitHub's API, and to nothing else. Each
+prints its report as Markdown on the standard output, for a person or a job's
+summary.
 
 Exit status: 0 with no finding, 1 with a finding, 2 when something cannot be
 read or fetched.
@@ -55,6 +57,7 @@ PIN = os.path.join(TOP, "buildroot", "VERSION")
 RELEASES_URL = "https://www.kernel.org/releases.json"
 MONGOOSE_URL = "https://api.github.com/repos/cesanta/mongoose/releases/latest"
 BUILDROOT_URL = "https://buildroot.org/downloads/"
+GITHUB_API = "https://api.github.com/"
 AGENT = "open-dfp-34x-2c-vulns"
 
 # Our own programs: pkg-stats gives them the version "local", and no CPE.
@@ -65,11 +68,25 @@ class Failure(Exception):
     """Something could not be read or fetched."""
 
 
+def headers(url):
+    """The headers of a request for url. GitHub's API counts the calls that
+    carry no token against the hourly allowance of the address they come
+    from, which every job on a shared runner's address draws on: once it is
+    spent, the API answers 403. A call with GITHUB_TOKEN counts against the
+    allowance of the token's own repository. The token goes to GitHub's API
+    alone."""
+    fields = {"User-Agent": AGENT}
+    token = os.environ.get("GITHUB_TOKEN", "")
+    if token and url.startswith(GITHUB_API):
+        fields["Authorization"] = f"Bearer {token}"
+    return fields
+
+
 def fetch(url, tries=3, partial=False):
     """The text at url. With partial, a body shorter than its Content-Length is
     taken as it came: Buildroot's server announces more of its index than it
     sends (measured 2026-11-17), and what is cut is the end of the page."""
-    req = urllib.request.Request(url, headers={"User-Agent": AGENT})
+    req = urllib.request.Request(url, headers=headers(url))
     for n in range(tries):
         try:
             with urllib.request.urlopen(req, timeout=60) as resp:

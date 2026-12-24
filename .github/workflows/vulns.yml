@@ -109,7 +109,11 @@ jobs:
           apt-get install -y --no-install-recommends ca-certificates python3
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Mongoose and Buildroot
-        # Both are looked at even when the first has a finding.
+        # Both are looked at even when the first has a finding. The job's
+        # token, which reads only, takes the call to GitHub's API out of the
+        # allowance of the runner's address (tools/vulns/README.rst).
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           rc=0
           tools/vulns/vulns mongoose | tee -a "$GITHUB_STEP_SUMMARY" || rc=1
