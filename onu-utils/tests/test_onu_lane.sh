@@ -93,6 +93,18 @@ run keep
 check 'grep -qx SFP_LANE=2500basex-an "$T/stored"'
 teardown
 
+echo "HiSGMII and SGMII, which auto does not try either, are set by their names"
+setup
+run try hsgmii
+check '[ $rc -eq 0 ] && [ "$(lane)" = hsgmii ]'
+run keep
+check 'grep -qx SFP_LANE=hsgmii "$T/stored"'
+run try sgmii
+check '[ $rc -eq 0 ] && [ "$(lane)" = sgmii ]'
+run keep
+check 'grep -qx SFP_LANE=sgmii "$T/stored"'
+teardown
+
 echo "auto kept takes the setting out of the store"
 setup
 echo 1000basex >"$T/param/sfp_lane"

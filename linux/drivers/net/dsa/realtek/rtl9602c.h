@@ -56,7 +56,7 @@
 
 /*
  * Bits of RTL9602C_SHAPE_2G5_CFG, port 0's 2.5G line-rate override: at
- * 2500BaseX the port is forced to 1000 Mb/s with the override on.
+ * 2500BaseX and HiSGMII the port is forced to 1000 Mb/s with the override on.
  */
 #define RTL9602C_SHAPE_2G5_CFG_EN		BIT(19)
 #define RTL9602C_SHAPE_2G5_CFG_RATE_FULL		0x3ffff
@@ -72,7 +72,9 @@
 #define RTL9602C_SERDES_CTRL_PHY_MODE	BIT(8)
 #define RTL9602C_SERDES_CTRL_LINK_UP	BIT(17)
 #define RTL9602C_SERDES_CTRL_MODE		GENMASK(4, 0)
+#define RTL9602C_SERDES_CTRL_MODE_SGMII			2
 #define RTL9602C_SERDES_CTRL_MODE_1000BASEX		4
+#define RTL9602C_SERDES_CTRL_MODE_HSGMII		18
 #define RTL9602C_SERDES_CTRL_MODE_2500BASEX		22
 #define RTL9602C_SERDES_CTRL_MODE_OFF		0x1f	/* the lane parked */
 
@@ -89,12 +91,27 @@
 }
 
 /*
- * The fibre PHY's power-down: the bootloader leaves it as the bring-up writes
- * it, and whether the write is needed is not verified. RESET_SEQ, written in
- * turn, pulses the lane's reset.
+ * HiSGMII's analog settings: those of BaseX, but for the word at 0x0215b4;
+ * not measured on this board. SGMII gets those of BaseX.
+ */
+#define RTL9602C_SERDES_ANA_HSGMII_SEQ		{			\
+	{ 0x021700, 0x1800 }, { 0x02170c, 0x7b01 },		\
+	{ 0x021718, 0x0168 }, { 0x0215b8, 0x98c5 },		\
+	{ 0x0215b4, 0x1564 }, { 0x0215bc, 0x400f },		\
+	{ 0x0215e4, 0xfc00 },					\
+}
+
+/*
+ * The fibre PHY's power-down: set in HiSGMII, and clear in every other mode,
+ * as the bootloader leaves it; whether the BaseX modes need the write is not
+ * verified. TX_MODE, a field of the lane's transmitter: 1 in HiSGMII and 0 in
+ * SGMII, neither measured on this board; the BaseX modes keep the value the
+ * bootloader leaves. RESET_SEQ, written in turn, pulses the lane's reset.
  */
 #define RTL9602C_SERDES_FIBER_CTRL		0x021c00
 #define RTL9602C_SERDES_FIBER_CTRL_PDOWN		BIT(11)
+#define RTL9602C_SERDES_FIBER_TX		0x022e4c
+#define RTL9602C_SERDES_FIBER_TX_MODE		GENMASK(15, 14)
 #define RTL9602C_SERDES_RESET		0x021500
 #define RTL9602C_SERDES_RESET_SEQ		{ 0x10, 0x30, 0x00 }
 
@@ -2208,6 +2225,8 @@ struct rtl9602c_priv {
 
 	/** @sds_mode: the SerDes lane's mode as programmed */
 	u32 sds_mode;
+	/** @sds_tx_mode: the lane's TX_MODE as the bootloader left it */
+	u8 sds_tx_mode;
 	/** @sds_an: the lane negotiates in band */
 	bool sds_an;
 	/** @sds_found: the lane's receiver has synchronised with the host */
