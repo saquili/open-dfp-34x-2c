@@ -9037,14 +9037,16 @@
         ]
       },
       "LaneMode": {
-        "description": "The modes of the SFP lane, the driver's: its own search, or one of four it keeps to.",
+        "description": "The modes of the SFP lane, the driver's: its own search, or one of six it keeps to.",
         "type": "string",
         "enum": [
           "auto",
           "2500basex",
           "2500basex-an",
           "1000basex-an",
-          "1000basex"
+          "1000basex",
+          "hsgmii",
+          "sgmii"
         ]
       },
       "SfpLane": {
