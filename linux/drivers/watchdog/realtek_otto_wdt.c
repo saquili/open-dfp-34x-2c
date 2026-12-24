@@ -184,7 +184,7 @@ static int otto_wdt_restart(struct watchdog_device *wdev, unsigned long reboot_m
 	u32 v;
 
 	if (ctrl->irq_phase1)
-		disable_irq(ctrl->irq_phase1);
+		disable_irq_nosync(ctrl->irq_phase1);
 
 	switch (reboot_mode) {
 	case REBOOT_SOFT:
