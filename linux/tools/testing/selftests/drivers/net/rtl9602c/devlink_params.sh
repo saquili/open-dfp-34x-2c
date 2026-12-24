@@ -201,11 +201,11 @@ test_the_lane_is_read_only_or_a_name()
 
 	lane=$(param_get sfp_lane)
 	case $lane in
-	auto | 2500basex | 1000basex-an | 1000basex) ;;
+	auto | 2500basex | 1000basex-an | 1000basex | 2500basex-an | hsgmii | sgmii) ;;
 	*) mismatch "sfp_lane" "the name of a lane" "$lane"; ret=1 ;;
 	esac
 	case $(param_get sfp_lane_now) in
-	searching | 2500basex | 1000basex-an | 1000basex) ;;
+	searching | 2500basex | 1000basex-an | 1000basex | 2500basex-an | hsgmii | sgmii) ;;
 	*) mismatch "sfp_lane_now" "a lane or searching" "$(param_get sfp_lane_now)"; ret=1 ;;
 	esac
 

@@ -7,7 +7,7 @@
  */
 
 /**
- * The modes of the SFP lane, the driver's: its own search, or one of four it keeps to.
+ * The modes of the SFP lane, the driver's: its own search, or one of six it keeps to.
  */
 export type LaneMode = (typeof LaneMode)[keyof typeof LaneMode];
 
@@ -17,4 +17,6 @@ export const LaneMode = {
   "2500basex-an": "2500basex-an",
   "1000basex-an": "1000basex-an",
   "1000basex": "1000basex",
+  hsgmii: "hsgmii",
+  sgmii: "sgmii",
 } as const;

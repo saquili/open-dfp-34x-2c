@@ -565,7 +565,8 @@ more than 32 KiB, 423 and 429 as the updates do.
   downloads alone: the host name, the identity towards the OLT and what the
   DHCP clients send do not change with it.
 * ``sfp_lane``: the SFP lane's setting through ``onu-lane``: ``MODE``
-  (``auto``, ``2500basex``, ``1000basex-an`` or ``1000basex``) on trial, which
+  (``auto``, ``2500basex``, ``2500basex-an``, ``1000basex-an``,
+  ``1000basex``, ``hsgmii`` or ``sgmii``) on trial, which
   ends by itself after 90 s, ``KEEP=1`` or ``REVERT=1``. A read gives the
   setting, the one the lane runs in and a trial.
 * ``mgmt``: the management VLAN and address through ``onu-mgmt``: ``VLAN`` and
