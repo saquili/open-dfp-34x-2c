@@ -453,7 +453,7 @@ system() {
 		# The PVID of the SFP port, 1 to 4094 (ADR 0023, onu-pvid).
 		if (k == "SFP_PVID" && (v !~ /^([1-9][0-9]*)?$/ || v + 0 > 4094))
 			exit 1
-		if (k == "SFP_LANE" && v !~ /^(auto|2500basex|1000basex-an|1000basex|2500basex-an)?$/)
+		if (k == "SFP_LANE" && v !~ /^(auto|2500basex|1000basex-an|1000basex|2500basex-an|hsgmii|sgmii)?$/)
 			exit 1
 		# A time server: an address, which cannot read as an option of timed.
 		if (k == "NTP_SERVER" && !address(v))
