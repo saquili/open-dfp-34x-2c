@@ -37,7 +37,7 @@ import { useSignOut } from "../api/auth";
 import { AuthError, OfflineError } from "../api/client";
 import { useChanges, useCrash } from "../api/config";
 import { useLive } from "../api/live";
-import { type Key, useI18n } from "../i18n";
+import { type Key, type Lang, useI18n } from "../i18n";
 import { useCountdown } from "../lib/countdown";
 import { crashLine, crashWhen, kernelRecord } from "../lib/crash";
 import { clock } from "../lib/format";
@@ -191,34 +191,96 @@ const THEME_ICON: Record<Theme, ReactNode> = {
 };
 
 /*
+ * A menu of the bar over the pages: a small button, and under it, at its
+ * right, the choices, which @children gives with the way to shut it. The menu
+ * is open by a state of its own, not by where the focus is: Safari, Firefox
+ * on a Mac and every browser of an iPhone give no focus to a button that is
+ * clicked, so a menu shown only while the focus is in it neither opens there
+ * nor takes a choice. A choice shuts it, and so do Escape, a click elsewhere
+ * and the focus moving on to something else.
+ */
+function BarMenu({
+  label,
+  title,
+  face,
+  square = true,
+  width,
+  children,
+}: {
+  label: string;
+  title?: string;
+  face: ReactNode;
+  square?: boolean;
+  width: string;
+  children: (shut: () => void) => ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const el = box.current;
+    if (!open || !el) return;
+    const away = (e: Event) => {
+      if (!el.contains(e.target as Node)) setOpen(false);
+    };
+    /* To something else; a click on a choice that takes no focus moves it to nothing. */
+    const left = (e: FocusEvent) => {
+      const to = e.relatedTarget as Node | null;
+      if (to && !el.contains(to)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", away);
+    el.addEventListener("focusout", left);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      el.removeEventListener("focusout", left);
+    };
+  }, [open]);
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: Escape from within the menu's buttons
+    <div
+      ref={box}
+      className="relative"
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && open) {
+          setOpen(false);
+          button.current?.focus();
+        }
+      }}
+    >
+      <button
+        ref={button}
+        type="button"
+        className={`btn btn-ghost btn-sm ${square ? "btn-square" : "gap-1"}`}
+        aria-label={label}
+        title={title}
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        {face}
+      </button>
+      {open && (
+        <ul
+          className={`menu absolute end-0 top-full z-30 mt-2 ${width} rounded-box border border-base-300 bg-base-100 p-1`}
+        >
+          {children(() => setOpen(false))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/*
  * The panel's theme: the system's, light or dark, in a menu beside the
  * language's, since both are settings of this browser and not of the stick.
- * The menu opens as its button takes the focus and shuts as a choice, or
- * Escape, takes it away.
  */
 function ThemeMenu() {
   const { t } = useI18n();
   const [theme, setTheme] = useTheme();
   const label = t("theme.label", { name: t(`theme.${theme}`) });
-  const shut = () => (document.activeElement as HTMLElement | null)?.blur();
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: Escape from within the menu's buttons
-    <div
-      className="dropdown dropdown-end"
-      onKeyDown={(e) => {
-        if (e.key === "Escape") shut();
-      }}
-    >
-      <button
-        type="button"
-        className="btn btn-ghost btn-sm btn-square"
-        aria-label={label}
-        title={label}
-      >
-        {THEME_ICON[theme]}
-      </button>
-      <ul className="menu dropdown-content z-30 mt-2 w-44 rounded-box border border-base-300 bg-base-100 p-1">
-        {THEMES.map((x) => (
+    <BarMenu label={label} title={label} face={THEME_ICON[theme]} width="w-44">
+      {(shut) =>
+        THEMES.map((x) => (
           <li key={x}>
             <button
               type="button"
@@ -233,9 +295,85 @@ function ThemeMenu() {
               {t(`theme.${x}`)}
             </button>
           </li>
-        ))}
-      </ul>
-    </div>
+        ))
+      }
+    </BarMenu>
+  );
+}
+
+/* The languages of the panel, each named in itself. */
+const LANGUAGES: { lang: Lang; name: string }[] = [
+  { lang: "pl", name: "Polski" },
+  { lang: "en", name: "English" },
+];
+
+/* The panel's language: its code on the button, and the one in use marked in the menu. */
+function LanguageMenu() {
+  const { t, lang, setLang } = useI18n();
+  return (
+    <BarMenu
+      label={t("nav.language")}
+      square={false}
+      width="w-36"
+      face={
+        <>
+          <Globe className="size-4" />
+          <span className="uppercase">{lang}</span>
+        </>
+      }
+    >
+      {(shut) =>
+        LANGUAGES.map((x) => (
+          <li key={x.lang}>
+            <button
+              type="button"
+              lang={x.lang}
+              aria-pressed={x.lang === lang}
+              className={x.lang === lang ? "menu-active" : ""}
+              onClick={() => {
+                setLang(x.lang);
+                shut();
+              }}
+            >
+              {x.name}
+            </button>
+          </li>
+        ))
+      }
+    </BarMenu>
+  );
+}
+
+/* The user's menu: the way to the password, and out. */
+function UserMenu() {
+  const { t } = useI18n();
+  const signOut = useSignOut();
+  const navigate = useNavigate();
+  return (
+    <BarMenu label="user" face={<KeyRound className="size-4" />} width="w-52">
+      {(shut) => (
+        <>
+          <li>
+            <Link to="/system/panel" onClick={shut}>
+              <KeyRound className="size-4" />
+              {t("nav.changePassword")}
+            </Link>
+          </li>
+          <li>
+            <button
+              type="button"
+              disabled={signOut.isPending}
+              onClick={() =>
+                signOut.mutate(undefined, { onSettled: () => navigate({ to: "/login" }) })
+              }
+            >
+              <LogOut className="size-4" />
+              {t("nav.signOut")}
+            </button>
+          </li>
+        </>
+      )}
+    </BarMenu>
   );
 }
 
@@ -424,9 +562,7 @@ function CrashBar() {
 }
 
 export function AppShell({ children }: { children?: ReactNode }) {
-  const { t, lang, setLang } = useI18n();
-  const signOut = useSignOut();
-  const navigate = useNavigate();
+  const { t } = useI18n();
   const path = useRouterState({ select: (s) => s.location.pathname });
   const live = useLive();
   const name = live.data?.hostname || live.data?.model;
@@ -480,53 +616,8 @@ export function AppShell({ children }: { children?: ReactNode }) {
           <LastAnswer now={now} />
           <Clock now={now} />
           <ThemeMenu />
-          <div className="dropdown dropdown-end">
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm gap-1"
-              aria-label={t("nav.language")}
-            >
-              <Globe className="size-4" />
-              <span className="uppercase">{lang}</span>
-            </button>
-            <ul className="menu dropdown-content z-30 mt-2 w-36 rounded-box border border-base-300 bg-base-100 p-1">
-              <li>
-                <button type="button" onClick={() => setLang("pl")}>
-                  Polski
-                </button>
-              </li>
-              <li>
-                <button type="button" onClick={() => setLang("en")}>
-                  English
-                </button>
-              </li>
-            </ul>
-          </div>
-          <div className="dropdown dropdown-end">
-            <button type="button" className="btn btn-ghost btn-sm btn-square" aria-label="user">
-              <KeyRound className="size-4" />
-            </button>
-            <ul className="menu dropdown-content z-30 mt-2 w-52 rounded-box border border-base-300 bg-base-100 p-1">
-              <li>
-                <Link to="/system/panel">
-                  <KeyRound className="size-4" />
-                  {t("nav.changePassword")}
-                </Link>
-              </li>
-              <li>
-                <button
-                  type="button"
-                  disabled={signOut.isPending}
-                  onClick={() =>
-                    signOut.mutate(undefined, { onSettled: () => navigate({ to: "/login" }) })
-                  }
-                >
-                  <LogOut className="size-4" />
-                  {t("nav.signOut")}
-                </button>
-              </li>
-            </ul>
-          </div>
+          <LanguageMenu />
+          <UserMenu />
         </header>
         <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col p-4 sm:p-6 lg:min-h-0 lg:overflow-auto">
           <LiveBar />
