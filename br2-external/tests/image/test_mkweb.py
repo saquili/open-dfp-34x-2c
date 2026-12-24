@@ -194,6 +194,16 @@ class FwuSh(Scratch):
         self.assertEqual(self.dev("mtd6"), b"\x5a" * SHIPPED_KERNEL)
         self.assertEqual(self.nv()[-1], "setenv sw_tryactive 0")
 
+    def test_it_needs_no_cut_which_the_busybox_of_some_shipped_firmware_lacks(self):
+        cut = os.path.join(self.bin, "cut")
+        with open(cut, "w") as handle:
+            handle.write("#!/bin/sh\necho cut: applet not found >&2\nexit 127\n")
+        os.chmod(cut, 0o755)
+        done = self.run_fwu("1")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual(self.dev("mtd6"), self.members()["k"][1])
+        self.assertEqual(self.nv()[-1], "setenv sw_tryactive 1")
+
     def test_a_write_that_does_not_read_back_leaves_no_trial(self):
         open(os.path.join(self.dir, "erase.fail"), "w").close()
         done = self.run_fwu("1")

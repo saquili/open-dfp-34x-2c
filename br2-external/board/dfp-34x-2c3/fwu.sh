@@ -76,6 +76,8 @@ flash_eraseall "$r" && tar -xOf "$file" r 1<>"$r" || {
 	say "writing r$bank failed"
 	exit 3
 }
+# A digest is the first word md5sum prints, split off by the shell: the
+# BusyBox of some sticks' shipped firmware has no cut.
 set -- $(md5sum <"$k")
 [ "$1" = "$K_MD5" ] || {
 	say "k$bank does not read back as written"
