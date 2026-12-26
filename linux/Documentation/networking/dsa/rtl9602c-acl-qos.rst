@@ -2519,12 +2519,26 @@ the priority-to-queue map turns it into a queue.
      - The scheduling checks: DSCP 10 and 46 are entries in words 1 and 4.
    * - ``RTL9602C_QOS_DSCP_TO_PRIO`` (``0x01c0d4``): ``RTL9602C_QOS_DSCP_COUNT``
        (64) entries mapping DSCP to internal priority, one table for the whole
-       switch, all 0 out of reset. ``dcb app add ... dscp-prio`` writes an entry
-       and ``del`` writes it back to 0. Frames entering by the PON port are
+       switch, all 0 out of reset. Frames entering by the PON port are
        classified by the same table.
      - T
      - ``dcb app add dev sfp dscp-prio 46:5 10:2`` classifies frames that enter
        by the PON port.
+   * - A port's APP table may hold several entries for one DSCP, the map one
+       priority. ``dcb app add ... dscp-prio`` maps the DSCP to the priority of
+       the entry that ``dcb_ieee_getapp_mask()`` finds for it, the newest, as
+       DSA asks, and deleting an entry maps the DSCP the same way to the
+       entries that remain, or to 0 when none is left. So ``dcb app replace``,
+       which adds the new entry before it deletes the old ones, leaves the new
+       priority in the map, and deleting an entry the map no longer follows
+       leaves the map alone.
+     - T, M
+     - T: the KUnit case ``rtl9602c_test_dscp_del`` adds and deletes entries
+       as DSA does, over registers in memory. M, before the change, which wrote
+       0 on every delete: with DSCP trusted, echo requests carrying DSCP 10
+       left the CPU's ring for priority 7 after ``dcb app replace`` from 10:5
+       to 10:7, and after deleting 10:3 beside 10:7, while ``dcb app show``
+       listed 10:7.
    * - The DS field carries a 6-bit DSCP, 64 codepoints; the 802.1Q tag carries
        a 3-bit PCP and a 12-bit VID.
      - P

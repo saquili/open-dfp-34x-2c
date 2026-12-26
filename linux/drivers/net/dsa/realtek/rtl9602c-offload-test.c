@@ -5,7 +5,8 @@
  * the fields of the engine's table entries, the records of the flows it
  * carries, the action of an ACL rule, the numbers of a GEM port's limit, and
  * the tag operations and the classifier entries of the VLAN rules. Over a
- * register window in memory: the priority selection that setup leaves.
+ * register window in memory: the priority selection that setup leaves, and
+ * with CONFIG_DCB the DSCP map under the entries of a port's APP table.
  */
 
 #include <kunit/test.h>
@@ -1667,6 +1668,136 @@ static void rtl9602c_test_pri_reset(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, rtl9602c_r(p, RTL9602C_QOS_PRIO_WEIGHT), 1U);
 }
 
+#if IS_ENABLED(CONFIG_DCB)
+/* A switch tree of one user port, port 0, and the port's interface. */
+struct rtl9602c_test_tree {
+	struct dsa_switch_tree dst;
+	struct dsa_switch ds;
+	struct dsa_port dp;
+	struct net_device *user;
+};
+
+static const struct dcbnl_rtnl_ops rtl9602c_test_dcbnl_ops;
+
+KUNIT_DEFINE_ACTION_WRAPPER(rtl9602c_test_free_netdev, free_netdev,
+			    struct net_device *);
+
+/* Take out every DSCP entry that the APP table of @user still holds. */
+static void rtl9602c_test_app_flush(void *user)
+{
+	struct dcb_app app = { .selector = IEEE_8021QAZ_APP_SEL_DSCP };
+
+	for (app.protocol = 0; app.protocol < RTL9602C_QOS_DSCP_COUNT;
+	     app.protocol++)
+		for (app.priority = 0; app.priority < RTL9602C_QOS_PRIO_COUNT;
+		     app.priority++)
+			dcb_ieee_delapp(user, &app);
+}
+
+static struct rtl9602c_test_tree *rtl9602c_test_tree(struct kunit *test,
+						     struct rtl9602c_priv *p)
+{
+	struct rtl9602c_test_tree *t;
+
+	t = kunit_kzalloc(test, sizeof(*t), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, t);
+	t->user = alloc_netdev_dummy(0);
+	KUNIT_ASSERT_NOT_NULL(test, t->user);
+	KUNIT_ASSERT_EQ(test, kunit_add_action_or_reset(test,
+							rtl9602c_test_free_netdev,
+							t->user), 0);
+	t->user->dcbnl_ops = &rtl9602c_test_dcbnl_ops;
+	KUNIT_ASSERT_EQ(test, kunit_add_action_or_reset(test,
+							rtl9602c_test_app_flush,
+							t->user), 0);
+
+	INIT_LIST_HEAD(&t->dst.ports);
+	t->ds.dst = &t->dst;
+	t->ds.priv = p;
+	t->dp.ds = &t->ds;
+	t->dp.index = 0;
+	t->dp.type = DSA_PORT_TYPE_USER;
+	t->dp.user = t->user;
+	list_add(&t->dp.list, &t->dst.ports);
+	return t;
+}
+
+/*
+ * An entry added as the DSA core adds one: into the port's table, then the
+ * map at the priority of the entry that dcb_ieee_getapp_mask() finds.
+ */
+static void rtl9602c_test_dscp_add(struct kunit *test,
+				   struct rtl9602c_test_tree *t, u8 dscp,
+				   u8 prio)
+{
+	struct dcb_app app = {
+		.selector = IEEE_8021QAZ_APP_SEL_DSCP,
+		.protocol = dscp,
+		.priority = prio,
+	};
+	u8 mask;
+
+	KUNIT_ASSERT_EQ(test, dcb_ieee_setapp(t->user, &app), 0);
+	mask = dcb_ieee_getapp_mask(t->user, &app);
+	KUNIT_ASSERT_EQ(test, rtl9602c_port_add_dscp_prio(&t->ds, 0, dscp,
+							  __fls(mask)), 0);
+}
+
+/* An entry deleted as the core deletes one: out of the table, then the map. */
+static void rtl9602c_test_dscp_del_entry(struct kunit *test,
+					 struct rtl9602c_test_tree *t, u8 dscp,
+					 u8 prio)
+{
+	struct dcb_app app = {
+		.selector = IEEE_8021QAZ_APP_SEL_DSCP,
+		.protocol = dscp,
+		.priority = prio,
+	};
+
+	KUNIT_ASSERT_EQ(test, dcb_ieee_delapp(t->user, &app), 0);
+	KUNIT_ASSERT_EQ(test, rtl9602c_port_del_dscp_prio(&t->ds, 0, dscp, prio),
+			0);
+}
+
+/*
+ * Deleting an entry maps its DSCP to the newest entry the port's table still
+ * holds for it, or to 0 when none is left. `dcb app replace` from 10:5 to
+ * 10:7 adds 10:7 and then deletes 10:5 and 10:0, the entry DSA read from the
+ * switch at registration: the map stays at 7. Deleting an entry the map no
+ * longer follows leaves the map alone, and the other entries of the map's
+ * word are left as they are.
+ */
+static void rtl9602c_test_dscp_del(struct kunit *test)
+{
+	struct rtl9602c_priv *p = rtl9602c_test_regs_priv(test);
+	struct rtl9602c_test_tree *t = rtl9602c_test_tree(test, p);
+
+	rtl9602c_test_dscp_add(test, t, 10, 0);
+	rtl9602c_test_dscp_add(test, t, 11, 6);
+	rtl9602c_test_dscp_add(test, t, 10, 5);
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_get_dscp_prio(&t->ds, 0, 10), 5);
+
+	rtl9602c_test_dscp_add(test, t, 10, 7);
+	rtl9602c_test_dscp_del_entry(test, t, 10, 5);
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_get_dscp_prio(&t->ds, 0, 10), 7);
+	rtl9602c_test_dscp_del_entry(test, t, 10, 0);
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_get_dscp_prio(&t->ds, 0, 10), 7);
+
+	rtl9602c_test_dscp_add(test, t, 10, 3);
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_get_dscp_prio(&t->ds, 0, 10), 3);
+	rtl9602c_test_dscp_del_entry(test, t, 10, 3);
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_get_dscp_prio(&t->ds, 0, 10), 7);
+
+	rtl9602c_test_dscp_add(test, t, 10, 3);
+	rtl9602c_test_dscp_del_entry(test, t, 10, 7);
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_get_dscp_prio(&t->ds, 0, 10), 3);
+
+	rtl9602c_test_dscp_del_entry(test, t, 10, 3);
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_get_dscp_prio(&t->ds, 0, 10), 0);
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_get_dscp_prio(&t->ds, 0, 11), 6);
+}
+#endif
+
 static struct kunit_case rtl9602c_offload_test_cases[] = {
 	KUNIT_CASE(rtl9602c_test_napt_example),
 	KUNIT_CASE(rtl9602c_test_napt_rem_hash),
@@ -1698,6 +1829,9 @@ static struct kunit_case rtl9602c_offload_test_cases[] = {
 	KUNIT_CASE(rtl9602c_test_vlan_two_tags_flow),
 	KUNIT_CASE(rtl9602c_test_vlan_etype),
 	KUNIT_CASE(rtl9602c_test_pri_reset),
+#if IS_ENABLED(CONFIG_DCB)
+	KUNIT_CASE(rtl9602c_test_dscp_del),
+#endif
 	{ }
 };
 

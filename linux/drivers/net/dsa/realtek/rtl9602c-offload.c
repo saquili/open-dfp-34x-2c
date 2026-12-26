@@ -44,6 +44,7 @@
 #include <linux/unaligned.h>
 #include <net/ipv6.h>
 #include <linux/dcbnl.h>
+#include <net/dcbnl.h>
 #include <linux/bitops.h>
 #include <linux/delay.h>
 #include <linux/io.h>
@@ -4283,22 +4284,40 @@ int rtl9602c_port_add_dscp_prio(struct dsa_switch *ds, int port,
 }
 
 /**
- * rtl9602c_port_del_dscp_prio() - map a DSCP back to priority 0
+ * rtl9602c_port_del_dscp_prio() - map a DSCP to what its other entries leave
  * @ds: the switch
- * @port: unused, as in rtl9602c_port_get_dscp_prio()
+ * @port: the port whose APP table the entry has left
  * @dscp: the DSCP
- * @prio: unused
+ * @prio: the deleted entry's priority; unused
+ *
+ * The map holds one priority for each DSCP, and a port's APP table may hold
+ * several entries for one: `dcb app replace` adds the new entry before it
+ * deletes the old ones. The DSA core takes the entry out of @port's table
+ * before this call; on an add it maps the DSCP to the priority of the entry
+ * that dcb_ieee_getapp_mask() finds, the newest. The DSCP is mapped the same
+ * way to the entries that remain, or to 0 when none does, so that deleting an
+ * entry the map no longer follows leaves the map as it is. @port's table is
+ * the one to read: the map is the whole switch's, and the core changes the
+ * other user ports' tables to match only after this call.
  *
  * Return: 0, or -EINVAL for a DSCP above 63.
  */
 int rtl9602c_port_del_dscp_prio(struct dsa_switch *ds, int port,
 				u8 dscp, u8 prio)
 {
+	struct dcb_app app = {
+		.selector = IEEE_8021QAZ_APP_SEL_DSCP,
+		.protocol = dscp,
+	};
 	struct rtl9602c_priv *p = ds->priv;
+	u8 left = 0;
 
 	if (dscp >= RTL9602C_QOS_DSCP_COUNT)
 		return -EINVAL;
-	rtl9602c_packed3_set(p, RTL9602C_QOS_DSCP_TO_PRIO, dscp, 0);
+	if (IS_ENABLED(CONFIG_DCB))
+		left = dcb_ieee_getapp_mask(dsa_to_port(ds, port)->user, &app);
+	rtl9602c_packed3_set(p, RTL9602C_QOS_DSCP_TO_PRIO, dscp,
+			     left ? __fls(left) : 0);
 	return 0;
 }
 
