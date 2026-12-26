@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0
 #
-# The devlink parameters of the RTL9602C switch driver: the 30 that
+# The devlink parameters of the RTL9602C switch driver: the 32 that
 # Documentation/networking/devlink/rtl9602c.rst lists, what each gives back
 # after it is set, the refusals of a value out of range, and the storm-control
 # classes, whose rate must exist before their ports can.
@@ -30,6 +30,7 @@ PARAMS="
 	dos_synflood_thresh dos_finflood_thresh dos_icmpflood_thresh
 	storm_unknown_unicast_ports storm_unknown_unicast_pps
 	storm_unknown_multicast_ports storm_unknown_multicast_pps
+	storm_known_multicast_ports storm_known_multicast_pps
 	storm_dhcp_ports storm_dhcp_pps
 	storm_igmp_mld_ports storm_igmp_mld_pps
 	pktdbg_mode pktdbg_ingress_ports pktdbg_egress_ports pktdbg_reason
@@ -45,6 +46,7 @@ PARAMS="
 TOUCHED="
 	storm_unknown_unicast_ports storm_unknown_unicast_pps
 	storm_unknown_multicast_ports storm_unknown_multicast_pps
+	storm_known_multicast_ports storm_known_multicast_pps
 	storm_dhcp_ports storm_dhcp_pps
 	storm_igmp_mld_ports storm_igmp_mld_pps
 	dos_checks dos_actions dos_ports
@@ -174,7 +176,7 @@ test_a_storm_class_needs_its_rate_first()
 {
 	local class ports pps ret=0
 
-	for class in unknown_unicast unknown_multicast dhcp igmp_mld; do
+	for class in unknown_unicast unknown_multicast known_multicast dhcp igmp_mld; do
 		ports=storm_${class}_ports
 		pps=storm_${class}_pps
 		if [ "$(param_get $ports)$(param_get $pps)" != 00 ]; then

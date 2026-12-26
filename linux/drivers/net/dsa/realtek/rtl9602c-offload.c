@@ -4,8 +4,8 @@
  *
  * The switch's filtering and QoS, as tc and DCB offloads. A flower rule that
  * drops or traps becomes an ACL rule, and one that rewrites a C-VID a
- * classifier entry; one that polices broadcast, multicast or ARP by packet rate
- * becomes storm control, on one of the sixteen meters the devlink storm-control
+ * classifier entry; one that polices broadcast or ARP by packet rate becomes
+ * storm control, on one of the sixteen meters the devlink storm-control
  * parameters also draw from; a matchall police is the port's ingress policer.
  * The classifier also holds the entries that give each frame the switch
  * forwards to the PON port its GEM stream. DCB sets the default priority, the
@@ -27,11 +27,13 @@
  * learning, the reserved multicast addresses, the S-VLAN registers and the
  * egress descriptor capture.
  *
- * Setup resets storm control and the meters and empties the L3/NAT tables. It
- * does not reset the ACL, the classifier, the priority weights and maps, the
- * policer, the scheduler or the shaper: after a warm restart or a reload these
- * keep what was programmed before the driver started, while the bookkeeping here starts
- * empty.
+ * Setup resets storm control and the meters, empties the L3/NAT tables, and
+ * writes the ACL, the classifier, the priority maps and weights, the policer,
+ * the scheduler and the shaper as a full chip reset leaves them
+ * (rtl9602c_filter_qos_reset()): a warm restart or a reload keeps what was
+ * programmed before the driver started, while the bookkeeping here starts
+ * empty. Of the priority weights, setup trusts the PCP and gives the port
+ * source the lightest weight (rtl9602c_pri_reset()).
  */
 
 #define pr_fmt(fmt) "rtl9602c-switch: " fmt
@@ -42,6 +44,7 @@
 #include <linux/unaligned.h>
 #include <net/ipv6.h>
 #include <linux/dcbnl.h>
+#include <net/dcbnl.h>
 #include <linux/bitops.h>
 #include <linux/delay.h>
 #include <linux/io.h>
@@ -80,10 +83,10 @@
 /*
  * The storm-control classes, indexed by RTL9602C_STORM_UM to
  * RTL9602C_STORM_IGMP: each has an enable register, one bit per port, and a
- * meter selector, four bits per port naming one of the sixteen meters. The
- * unknown-unicast, unknown-multicast and broadcast classes police as set
- * (measured on this board); that the multicast, ARP, DHCP and IGMP classes do
- * is not verified.
+ * meter selector, four bits per port naming one of the sixteen meters. Each
+ * class polices the frames it forwards as set, and the multicast class takes
+ * the groups that the address table holds, the unknown-multicast class the
+ * others (measured on this board).
  */
 const struct rtl9602c_storm_class_row rtl9602c_storm_class[] = {
 	{ "unknown-multicast",	RTL9602C_STORM_UNKNOWN_MCAST_EN,
@@ -1497,32 +1500,48 @@ static int rtl9602c_storm_del(struct rtl9602c_priv *p, unsigned long cookie)
 }
 
 /*
+ * Whether a flower rule's destination match is @addr under the mask @addr,
+ * with no match on the source address.
+ */
+static bool rtl9602c_flower_dst_is(struct flow_rule *rule, const u8 *addr)
+{
+	struct flow_match_eth_addrs eth;
+
+	if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_ETH_ADDRS))
+		return false;
+
+	flow_rule_match_eth_addrs(rule, &eth);
+	return is_zero_ether_addr(eth.mask->src) &&
+	       ether_addr_equal(eth.mask->dst, addr) &&
+	       ether_addr_equal(eth.key->dst, addr);
+}
+
+/*
  * The storm class a flower rule's destination match names: the broadcast
- * address, all ones, or the multicast group bit alone, the least significant
- * bit of the first octet (IEEE 802.3, 3.2.3). A rule that matches the source
- * address names none. The rule's other keys are checked by
+ * address, all ones. The rule's other keys are checked by
  * rtl9602c_storm_rule_check().
  */
 static int rtl9602c_storm_class_of(struct flow_rule *rule)
 {
-	struct flow_match_eth_addrs eth;
 	static const u8 bcast[ETH_ALEN] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
-	static const u8 mcbit[ETH_ALEN] = { 0x01, 0x00, 0x00, 0x00, 0x00, 0x00 };
 
-	if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_ETH_ADDRS))
-		return -1;
+	return rtl9602c_flower_dst_is(rule, bcast) ? RTL9602C_STORM_BC : -1;
+}
 
-	flow_rule_match_eth_addrs(rule, &eth);
-	if (!is_zero_ether_addr(eth.mask->src))
-		return -1;
+/*
+ * Whether a flower rule's destination match is the group bit alone, the least
+ * significant bit of the first octet (IEEE 802.3, 3.2.3), which every
+ * multicast address carries and the broadcast address as well. No class
+ * polices those frames: the multicast class takes the groups that the address
+ * table holds and the unknown-multicast class the others (measured on this
+ * board), and broadcast is a class of its own, so a police of the group bit is
+ * refused (rtl9602c_flower_replace()).
+ */
+static bool rtl9602c_flower_is_group_bit(struct flow_rule *rule)
+{
+	static const u8 group[ETH_ALEN] = { 0x01, 0x00, 0x00, 0x00, 0x00, 0x00 };
 
-	if (ether_addr_equal(eth.mask->dst, bcast) &&
-	    ether_addr_equal(eth.key->dst, bcast))
-		return RTL9602C_STORM_BC;
-	if (ether_addr_equal(eth.mask->dst, mcbit) &&
-	    ether_addr_equal(eth.key->dst, mcbit))
-		return RTL9602C_STORM_MC;
-	return -1;
+	return rtl9602c_flower_dst_is(rule, group);
 }
 
 /*
@@ -1582,6 +1601,34 @@ static const u32 rtl9602c_prio_queue_reset[RTL9602C_NUM_PORTS] = {
 	0x00000000, 0x00249000, 0x006d2240, 0x00fac688,
 };
 
+/*
+ * Priority selection as setup leaves it: the DSCP map and the port-priority
+ * word at 0 and the first weight table in force, as a reset leaves them, and
+ * in that table the PCP at RTL9602C_QOS_PRIO_WEIGHT_MAX, the port source at 1
+ * and every other source at 0. With every weight 0, as out of reset, a tagged
+ * frame took its PCP's priority and a frame whose DSCP the map gave priority 7
+ * took 7 (both measured on this board), while `dcb apptrust` read no source
+ * trusted. With these weights a tagged frame still takes its PCP's priority,
+ * the DSCP map applies once DSCP is trusted, a frame that no trusted source
+ * decides takes its port's default priority, and `dcb apptrust` reads `pcp`
+ * (rtl9602c_port_get_apptrust()).
+ */
+static void rtl9602c_pri_reset(struct rtl9602c_priv *p)
+{
+	unsigned int i;
+
+	for (i = 0; i < DIV_ROUND_UP(RTL9602C_QOS_DSCP_COUNT,
+				     RTL9602C_QOS_MAP_PER_WORD); i++)
+		rtl9602c_w(p, RTL9602C_QOS_DSCP_TO_PRIO + 4 * i, 0);
+	rtl9602c_w(p, RTL9602C_QOS_PORT_PRIO, 0);
+	rtl9602c_w(p, RTL9602C_QOS_PRIO_WEIGHT,
+		   RTL9602C_QOS_PRIO_WEIGHT_OF(RTL9602C_QOS_PRIO_WEIGHT_PCP,
+					       RTL9602C_QOS_PRIO_WEIGHT_MAX) |
+		   RTL9602C_QOS_PRIO_WEIGHT_OF(RTL9602C_QOS_PRIO_WEIGHT_PORT, 1));
+	rtl9602c_w(p, RTL9602C_QOS_PRIO_WEIGHT + 4, 0);
+	rtl9602c_w(p, RTL9602C_QOS_PRIO_WEIGHT_SEL, 0);
+}
+
 /**
  * rtl9602c_filter_qos_reset() - the ACL, the classifier and QoS as at reset
  * @p: the switch
@@ -1597,7 +1644,7 @@ static const u32 rtl9602c_prio_queue_reset[RTL9602C_NUM_PORTS] = {
  * rate, and the egress shaper and the ingress policer at their highest rate.
  * The DSCP map, the port-priority word, the priority-selection weights and
  * the PCP remark's enables, map and indexes read 0 after the reset and are
- * written 0.
+ * written 0, but for two of the weights (rtl9602c_pri_reset()).
  *
  * Context: setup, before the driver writes classifier entries of its own.
  */
@@ -1639,13 +1686,7 @@ void rtl9602c_filter_qos_reset(struct rtl9602c_priv *p)
 					RTL9602C_POLICE_PORT_RATE_MAX));
 	}
 
-	for (i = 0; i < DIV_ROUND_UP(RTL9602C_QOS_DSCP_COUNT,
-				     RTL9602C_QOS_MAP_PER_WORD); i++)
-		rtl9602c_w(p, RTL9602C_QOS_DSCP_TO_PRIO + 4 * i, 0);
-	rtl9602c_w(p, RTL9602C_QOS_PORT_PRIO, 0);
-	rtl9602c_w(p, RTL9602C_QOS_PRIO_WEIGHT, 0);
-	rtl9602c_w(p, RTL9602C_QOS_PRIO_WEIGHT + 4, 0);
-	rtl9602c_w(p, RTL9602C_QOS_PRIO_WEIGHT_SEL, 0);
+	rtl9602c_pri_reset(p);
 	rtl9602c_w(p, RTL9602C_QOS_REMARK_EN, 0);
 	rtl9602c_w(p, RTL9602C_QOS_REMARK_MAP, 0);
 	rtl9602c_w(p, RTL9602C_QOS_REMARK_SRC, 0);
@@ -3383,10 +3424,9 @@ static bool rtl9602c_flower_polices(struct flow_rule *rule)
 
 /*
  * A storm-control rule polices its whole class on its port, so it matches the
- * class and nothing else: the destination address of the broadcast and
- * multicast classes, the EtherType of the ARP class. Its one action polices in
- * packets a second at one rate, passing what conforms and dropping the rest,
- * as the meter does.
+ * class and nothing else: the destination address of the broadcast class, the
+ * EtherType of the ARP class. Its one action polices in packets a second at
+ * one rate, passing what conforms and dropping the rest, as the meter does.
  */
 static int rtl9602c_storm_rule_check(struct flow_rule *rule, unsigned int cls,
 				     struct netlink_ext_ack *extack)
@@ -3451,10 +3491,10 @@ wider:
 }
 
 /*
- * Each flower rule goes to one block: a broadcast or multicast destination, or
- * ARP, with one police action to storm control; one drop, trap or pass
- * action, on those frames too, to the ACL; a VLAN match with its vlan actions
- * to the classifier.
+ * Each flower rule goes to one block: a broadcast destination or ARP, with one
+ * police action, to storm control; one drop, trap or pass action, on those
+ * frames too, to the ACL; a VLAN match with its vlan actions to the
+ * classifier. A police of the multicast group bit is refused.
  */
 /*
  * A tag a VLAN rule names: its DEI is not matched, and its VID and priority
@@ -3948,6 +3988,12 @@ static int rtl9602c_flower_replace(struct rtl9602c_priv *p, int port,
 	const struct flow_action_entry *act;
 	int cls_id, err;
 
+	if (rtl9602c_flower_polices(rule) && rtl9602c_flower_is_group_bit(rule)) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "no storm class takes every frame with the group bit: police dst_mac ff:ff:ff:ff:ff:ff, and multicast with the devlink parameters storm_known_multicast_* and storm_unknown_multicast_*");
+		return -EOPNOTSUPP;
+	}
+
 	cls_id = rtl9602c_storm_class_of(rule);
 	if (cls_id < 0 && rtl9602c_flower_is_arp(rule))
 		cls_id = RTL9602C_STORM_ARP;
@@ -4093,13 +4139,15 @@ int rtl9602c_cls_flower_del(struct dsa_switch *ds, int port,
 /*
  * The devlink storm-control parameters, a packet rate and a port mask for each
  * class the flower rules do not reach: unknown unicast, unknown multicast,
- * DHCP, and IGMP with MLD.
+ * the multicast groups in the address table, DHCP, and IGMP with MLD.
  */
 const struct rtl9602c_storm_param_row rtl9602c_storm_param[] = {
 	{ RTL9602C_DEVLINK_PARAM_ID_STORM_UC_PORTS,   RTL9602C_STORM_UC,   false },
 	{ RTL9602C_DEVLINK_PARAM_ID_STORM_UC_RATE,    RTL9602C_STORM_UC,   true  },
 	{ RTL9602C_DEVLINK_PARAM_ID_STORM_UM_PORTS,   RTL9602C_STORM_UM,   false },
 	{ RTL9602C_DEVLINK_PARAM_ID_STORM_UM_RATE,    RTL9602C_STORM_UM,   true  },
+	{ RTL9602C_DEVLINK_PARAM_ID_STORM_MC_PORTS,   RTL9602C_STORM_MC,   false },
+	{ RTL9602C_DEVLINK_PARAM_ID_STORM_MC_RATE,    RTL9602C_STORM_MC,   true  },
 	{ RTL9602C_DEVLINK_PARAM_ID_STORM_DHCP_PORTS, RTL9602C_STORM_DHCP, false },
 	{ RTL9602C_DEVLINK_PARAM_ID_STORM_DHCP_RATE,  RTL9602C_STORM_DHCP, true  },
 	{ RTL9602C_DEVLINK_PARAM_ID_STORM_IGMP_PORTS, RTL9602C_STORM_IGMP, false },
@@ -4125,10 +4173,11 @@ int rtl9602c_storm_param_find(u32 id)
 /*
  * Priority selection. The switch gives each frame one of eight internal
  * priorities, from sources such as the ingress port, the PCP and the DSCP, each
- * with a 3-bit weight; weight 0 leaves a source out, and of the sources that
- * apply the heaviest is taken to decide (not verified). Every weight reads 0
- * out of reset, so every frame has priority 0 until one is set. The maps hold
- * ten 3-bit entries to a word.
+ * with a 3-bit weight. Of the sources that apply, the heaviest decides, and a
+ * source of weight 0 is left out while another has a weight (measured on this
+ * board). With every weight 0, as out of reset, the switch weighs the sources
+ * in a way of its own, so setup gives two of them weights
+ * (rtl9602c_pri_reset()). The maps hold ten 3-bit entries to a word.
  */
 static unsigned int rtl9602c_packed3_get(struct rtl9602c_priv *p, u32 base,
 					 unsigned int idx)
@@ -4162,13 +4211,13 @@ static u32 rtl9602c_pri_sel_reg(struct rtl9602c_priv *p)
 }
 
 /*
- * Source @src's weight is 3 bits at bit 3 * @src. That the PCP and port sources
- * sit at 1 and 0 is not verified.
+ * Source @src's weight is 3 bits at bit 3 * @src. That the port source sits at
+ * 0 is measured on this board; that the PCP source sits at 1 is not verified.
  */
 static void rtl9602c_pri_weight_set(struct rtl9602c_priv *p, unsigned int src,
 				    u8 weight)
 {
-	unsigned int shift = 3 * src;
+	unsigned int shift = RTL9602C_QOS_PRIO_WEIGHT_SHIFT(src);
 
 	rtl9602c_rmw(p, rtl9602c_pri_sel_reg(p), 0x7u << shift,
 		     (u32)(weight & 7) << shift);
@@ -4176,7 +4225,8 @@ static void rtl9602c_pri_weight_set(struct rtl9602c_priv *p, unsigned int src,
 
 static u8 rtl9602c_pri_weight_get(struct rtl9602c_priv *p, unsigned int src)
 {
-	return (rtl9602c_r(p, rtl9602c_pri_sel_reg(p)) >> (3 * src)) & 7;
+	return (rtl9602c_r(p, rtl9602c_pri_sel_reg(p)) >>
+		RTL9602C_QOS_PRIO_WEIGHT_SHIFT(src)) & 7;
 }
 
 /**
@@ -4199,8 +4249,9 @@ int rtl9602c_port_get_default_prio(struct dsa_switch *ds, int port)
  * @port: the port
  * @prio: the priority
  *
- * A port source weighing 0 is given 1, the lightest, so that the default
- * applies and any trusted source outranks it; not verified.
+ * The port source weighs 1 from setup, the lightest, so that the default
+ * applies to a frame that no trusted source decides and any trusted source
+ * outranks it (rtl9602c_pri_reset(); measured on this board).
  *
  * Return: 0, or -ERANGE for a priority above 7.
  */
@@ -4213,8 +4264,6 @@ int rtl9602c_port_set_default_prio(struct dsa_switch *ds, int port,
 		return -ERANGE;
 
 	rtl9602c_packed3_set(p, RTL9602C_QOS_PORT_PRIO, port, prio);
-	if (!rtl9602c_pri_weight_get(p, RTL9602C_QOS_PRIO_WEIGHT_PORT))
-		rtl9602c_pri_weight_set(p, RTL9602C_QOS_PRIO_WEIGHT_PORT, 1);
 	return 0;
 }
 
@@ -4258,22 +4307,40 @@ int rtl9602c_port_add_dscp_prio(struct dsa_switch *ds, int port,
 }
 
 /**
- * rtl9602c_port_del_dscp_prio() - map a DSCP back to priority 0
+ * rtl9602c_port_del_dscp_prio() - map a DSCP to what its other entries leave
  * @ds: the switch
- * @port: unused, as in rtl9602c_port_get_dscp_prio()
+ * @port: the port whose APP table the entry has left
  * @dscp: the DSCP
- * @prio: unused
+ * @prio: the deleted entry's priority; unused
+ *
+ * The map holds one priority for each DSCP, and a port's APP table may hold
+ * several entries for one: `dcb app replace` adds the new entry before it
+ * deletes the old ones. The DSA core takes the entry out of @port's table
+ * before this call; on an add it maps the DSCP to the priority of the entry
+ * that dcb_ieee_getapp_mask() finds, the newest. The DSCP is mapped the same
+ * way to the entries that remain, or to 0 when none does, so that deleting an
+ * entry the map no longer follows leaves the map as it is. @port's table is
+ * the one to read: the map is the whole switch's, and the core changes the
+ * other user ports' tables to match only after this call.
  *
  * Return: 0, or -EINVAL for a DSCP above 63.
  */
 int rtl9602c_port_del_dscp_prio(struct dsa_switch *ds, int port,
 				u8 dscp, u8 prio)
 {
+	struct dcb_app app = {
+		.selector = IEEE_8021QAZ_APP_SEL_DSCP,
+		.protocol = dscp,
+	};
 	struct rtl9602c_priv *p = ds->priv;
+	u8 left = 0;
 
 	if (dscp >= RTL9602C_QOS_DSCP_COUNT)
 		return -EINVAL;
-	rtl9602c_packed3_set(p, RTL9602C_QOS_DSCP_TO_PRIO, dscp, 0);
+	if (IS_ENABLED(CONFIG_DCB))
+		left = dcb_ieee_getapp_mask(dsa_to_port(ds, port)->user, &app);
+	rtl9602c_packed3_set(p, RTL9602C_QOS_DSCP_TO_PRIO, dscp,
+			     left ? __fls(left) : 0);
 	return 0;
 }
 
@@ -4286,7 +4353,8 @@ int rtl9602c_port_del_dscp_prio(struct dsa_switch *ds, int port,
  *
  * The weights are switch-wide: once a port has set an order, another port may
  * only set the same one. The first source gets weight 7, the second 6, a source
- * left out 0. An empty order releases the weights.
+ * left out 0; the port source keeps its 1. An empty order releases the
+ * weights, and so does setup, whose order is PCP alone (rtl9602c_pri_reset()).
  *
  * Return: 0, or -EOPNOTSUPP for another selector, more than two, or an order
  * differing from another port's.

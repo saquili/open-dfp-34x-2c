@@ -1585,8 +1585,8 @@ enum rtl9602c_ptp_tc {
 #define RTL9602C_QOS_REMARK_SRC		0x02a06c
 
 /*
- * Priority selection: sources weighted 0 to 7, the heaviest taken to decide
- * (not verified); SEL_IDX names the weight table in force.
+ * Priority selection: sources weighted 0 to 7, the heaviest deciding (measured
+ * on this board); SEL_IDX names the weight table in force.
  */
 #define RTL9602C_QOS_DSCP_TO_PRIO		0x01c0d4
 #define RTL9602C_QOS_PORT_PRIO		0x01c0f0
@@ -1594,10 +1594,17 @@ enum rtl9602c_ptp_tc {
 #define RTL9602C_QOS_PRIO_WEIGHT_SEL	0x01c0fc
 #define RTL9602C_QOS_PRIO_WEIGHT_SEL_IDX	BIT(0)
 
-/* The weight sources, 3 bits each; PORT's and PCP's are not verified. */
+/*
+ * The weight sources, 3 bits each at RTL9602C_QOS_PRIO_WEIGHT_SHIFT(source),
+ * and a table word's field of weight w for one; PORT's place is measured,
+ * PCP's is not verified.
+ */
 #define RTL9602C_QOS_PRIO_WEIGHT_PORT		0
 #define RTL9602C_QOS_PRIO_WEIGHT_PCP		1
 #define RTL9602C_QOS_PRIO_WEIGHT_DSCP		2
+#define RTL9602C_QOS_PRIO_WEIGHT_SHIFT(src)	(3 * (src))
+#define RTL9602C_QOS_PRIO_WEIGHT_OF(src, w)	\
+	((u32)(w) << RTL9602C_QOS_PRIO_WEIGHT_SHIFT(src))
 #define RTL9602C_QOS_PRIO_WEIGHT_MAX		7
 
 /* Priorities, DSCPs, and the maps' packing. */
@@ -2593,6 +2600,8 @@ struct rtl9602c_priv {
  * @RTL9602C_DEVLINK_PARAM_ID_STORM_UC_RATE: storm_unknown_unicast_pps
  * @RTL9602C_DEVLINK_PARAM_ID_STORM_UM_PORTS: storm_unknown_multicast_ports
  * @RTL9602C_DEVLINK_PARAM_ID_STORM_UM_RATE: storm_unknown_multicast_pps
+ * @RTL9602C_DEVLINK_PARAM_ID_STORM_MC_PORTS: storm_known_multicast_ports
+ * @RTL9602C_DEVLINK_PARAM_ID_STORM_MC_RATE: storm_known_multicast_pps
  * @RTL9602C_DEVLINK_PARAM_ID_STORM_DHCP_PORTS: storm_dhcp_ports
  * @RTL9602C_DEVLINK_PARAM_ID_STORM_DHCP_RATE: storm_dhcp_pps
  * @RTL9602C_DEVLINK_PARAM_ID_STORM_IGMP_PORTS: storm_igmp_mld_ports
@@ -2638,6 +2647,8 @@ enum rtl9602c_devlink_param_id {
 	RTL9602C_DEVLINK_PARAM_ID_STORM_UC_RATE,
 	RTL9602C_DEVLINK_PARAM_ID_STORM_UM_PORTS,
 	RTL9602C_DEVLINK_PARAM_ID_STORM_UM_RATE,
+	RTL9602C_DEVLINK_PARAM_ID_STORM_MC_PORTS,
+	RTL9602C_DEVLINK_PARAM_ID_STORM_MC_RATE,
 	RTL9602C_DEVLINK_PARAM_ID_STORM_DHCP_PORTS,
 	RTL9602C_DEVLINK_PARAM_ID_STORM_DHCP_RATE,
 	RTL9602C_DEVLINK_PARAM_ID_STORM_IGMP_PORTS,

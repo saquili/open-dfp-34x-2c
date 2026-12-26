@@ -1783,9 +1783,10 @@ static int rtl9602c_devlink_param_set(struct dsa_switch *ds, u32 id,
 /*
  * The driver's devlink parameters, all runtime: the DoS checks; a packet
  * rate and a port mask for each storm-control class tc cannot describe
- * (unknown unicast, unknown multicast, DHCP, IGMP and MLD); the frame
- * capture; loop detection; the ONU's serial number and password; the limit
- * on the frames the switch hands the CPU.
+ * (unknown unicast, unknown multicast, the multicast groups in the address
+ * table, DHCP, IGMP and MLD); the frame capture; loop detection; the ONU's
+ * serial number and password; the limit on the frames the switch hands the
+ * CPU.
  */
 static const struct devlink_param rtl9602c_devlink_params[] = {
 	DSA_DEVLINK_PARAM_DRIVER(RTL9602C_DEVLINK_PARAM_ID_DOS_PORTS,
@@ -1820,6 +1821,14 @@ static const struct devlink_param rtl9602c_devlink_params[] = {
 				 BIT(DEVLINK_PARAM_CMODE_RUNTIME)),
 	DSA_DEVLINK_PARAM_DRIVER(RTL9602C_DEVLINK_PARAM_ID_STORM_UM_RATE,
 				 "storm_unknown_multicast_pps",
+				 DEVLINK_PARAM_TYPE_U32,
+				 BIT(DEVLINK_PARAM_CMODE_RUNTIME)),
+	DSA_DEVLINK_PARAM_DRIVER(RTL9602C_DEVLINK_PARAM_ID_STORM_MC_PORTS,
+				 "storm_known_multicast_ports",
+				 DEVLINK_PARAM_TYPE_U32,
+				 BIT(DEVLINK_PARAM_CMODE_RUNTIME)),
+	DSA_DEVLINK_PARAM_DRIVER(RTL9602C_DEVLINK_PARAM_ID_STORM_MC_RATE,
+				 "storm_known_multicast_pps",
 				 DEVLINK_PARAM_TYPE_U32,
 				 BIT(DEVLINK_PARAM_CMODE_RUNTIME)),
 	DSA_DEVLINK_PARAM_DRIVER(RTL9602C_DEVLINK_PARAM_ID_STORM_DHCP_PORTS,

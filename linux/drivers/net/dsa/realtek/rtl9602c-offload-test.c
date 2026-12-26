@@ -4,10 +4,14 @@
  * this file when CONFIG_NET_DSA_RTL9602C_KUNIT_TEST is set: the NAPT hashes,
  * the fields of the engine's table entries, the records of the flows it
  * carries, the action of an ACL rule, the numbers of a GEM port's limit, and
- * the tag operations and the classifier entries of the VLAN rules.
+ * the tag operations and the classifier entries of the VLAN rules. Over a
+ * register window in memory: the priority selection that setup leaves, the
+ * storm control of multicast, and with CONFIG_DCB the DSCP map under the
+ * entries of a port's APP table.
  */
 
 #include <kunit/test.h>
+#include <linux/vmalloc.h>
 
 /*
  * The worked example of Documentation/networking/dsa/rtl9602c-l3-nat.rst: the
@@ -1578,6 +1582,349 @@ static void rtl9602c_test_vlan_etype(struct kunit *test)
 			-EOPNOTSUPP);
 }
 
+/*
+ * A switch whose register window is memory, every register reading 0 as out
+ * of reset, for the functions that program the QoS and storm-control
+ * registers; the window reaches past the last meter, the highest of them.
+ */
+#define TEST_WINDOW	(RTL9602C_METER_CFG_LO(RTL9602C_METER_COUNT - 1) + 4)
+
+KUNIT_DEFINE_ACTION_WRAPPER(rtl9602c_test_vfree, vfree, const void *);
+
+static struct rtl9602c_priv *rtl9602c_test_regs_priv(struct kunit *test)
+{
+	struct rtl9602c_priv *p;
+	unsigned int i;
+	void *window;
+
+	p = kunit_kzalloc(test, sizeof(*p), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, p);
+	window = vzalloc(TEST_WINDOW);
+	KUNIT_ASSERT_NOT_NULL(test, window);
+	KUNIT_ASSERT_EQ(test, kunit_add_action_or_reset(test, rtl9602c_test_vfree,
+							window), 0);
+	p->reg = (__force void __iomem *)window;
+	mutex_init(&p->meter_lock);
+	for (i = 0; i < ARRAY_SIZE(p->storm_meter); i++)
+		p->storm_meter[i] = -1;
+	p->cpu_meter = -1;
+	p->apptrust_port = -1;
+	return p;
+}
+
+/*
+ * Setup leaves the PCP trusted at weight 7, the port source at 1 and the DSCP
+ * map empty in the first weight table, whatever a kernel before left in the
+ * maps, the weights and the index of the table in force, and `dcb apptrust`
+ * reads `pcp`. An order of DSCP alone and an empty one keep the port source
+ * at 1, and so does a port's default priority.
+ */
+static void rtl9602c_test_pri_reset(struct kunit *test)
+{
+	struct rtl9602c_priv *p = rtl9602c_test_regs_priv(test);
+	u8 sel[RTL9602C_APPTRUST_MAX];
+	struct dsa_switch *ds;
+	unsigned int i;
+	int nsel;
+
+	ds = kunit_kzalloc(test, sizeof(*ds), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, ds);
+	ds->priv = p;
+
+	for (i = 0; i < DIV_ROUND_UP(RTL9602C_QOS_DSCP_COUNT,
+				     RTL9602C_QOS_MAP_PER_WORD); i++)
+		rtl9602c_w(p, RTL9602C_QOS_DSCP_TO_PRIO + 4 * i, 0x3fffffff);
+	rtl9602c_w(p, RTL9602C_QOS_PORT_PRIO, 0xfff);
+	rtl9602c_w(p, RTL9602C_QOS_PRIO_WEIGHT, 0x1ff);
+	rtl9602c_w(p, RTL9602C_QOS_PRIO_WEIGHT + 4, 0x1ff);
+	rtl9602c_w(p, RTL9602C_QOS_PRIO_WEIGHT_SEL,
+		   RTL9602C_QOS_PRIO_WEIGHT_SEL_IDX);
+
+	rtl9602c_pri_reset(p);
+	KUNIT_EXPECT_EQ(test, rtl9602c_r(p, RTL9602C_QOS_PRIO_WEIGHT_SEL), 0U);
+	KUNIT_EXPECT_EQ(test, rtl9602c_r(p, RTL9602C_QOS_PRIO_WEIGHT), 0x39U);
+	KUNIT_EXPECT_EQ(test, rtl9602c_r(p, RTL9602C_QOS_PRIO_WEIGHT + 4), 0U);
+	KUNIT_EXPECT_EQ(test, rtl9602c_r(p, RTL9602C_QOS_PORT_PRIO), 0U);
+	for (i = 0; i < RTL9602C_QOS_DSCP_COUNT; i++)
+		KUNIT_EXPECT_EQ(test, rtl9602c_port_get_dscp_prio(ds, 0, i), 0);
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_get_apptrust(ds, 0, sel, &nsel), 0);
+	KUNIT_ASSERT_EQ(test, nsel, 1);
+	KUNIT_EXPECT_EQ(test, sel[0], DCB_APP_SEL_PCP);
+
+	sel[0] = IEEE_8021QAZ_APP_SEL_DSCP;
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_set_apptrust(ds, 0, sel, 1), 0);
+	KUNIT_EXPECT_EQ(test, rtl9602c_pri_weight_get(p, RTL9602C_QOS_PRIO_WEIGHT_PORT),
+			1);
+	KUNIT_EXPECT_EQ(test, rtl9602c_pri_weight_get(p, RTL9602C_QOS_PRIO_WEIGHT_PCP),
+			0);
+	KUNIT_EXPECT_EQ(test, rtl9602c_pri_weight_get(p, RTL9602C_QOS_PRIO_WEIGHT_DSCP),
+			RTL9602C_QOS_PRIO_WEIGHT_MAX);
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_set_apptrust(ds, 0, sel, 0), 0);
+	KUNIT_EXPECT_EQ(test, rtl9602c_r(p, RTL9602C_QOS_PRIO_WEIGHT), 1U);
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_get_apptrust(ds, 0, sel, &nsel), 0);
+	KUNIT_EXPECT_EQ(test, nsel, 0);
+
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_set_default_prio(ds, 2, 5), 0);
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_get_default_prio(ds, 2), 5);
+	KUNIT_EXPECT_EQ(test, rtl9602c_r(p, RTL9602C_QOS_PRIO_WEIGHT), 1U);
+}
+
+/* The keys of a flower rule on the Ethernet addresses. */
+struct rtl9602c_test_eth_keys {
+	struct flow_dissector_key_control control;
+	struct flow_dissector_key_basic basic;
+	struct flow_dissector_key_eth_addrs eth;
+};
+
+/* A flower rule on a destination address with one police action. */
+struct rtl9602c_test_eth_rule {
+	struct flow_dissector d;
+	struct rtl9602c_test_eth_keys key;
+	struct rtl9602c_test_eth_keys mask;
+	struct flow_rule *rule;
+};
+
+KUNIT_DEFINE_ACTION_WRAPPER(rtl9602c_test_kfree, kfree, const void *);
+
+/*
+ * A rule that polices at 200 packets a second the frames whose destination
+ * under @mask is @dst, as `police pkts_rate 200 conform-exceed drop/pipe`.
+ */
+static struct rtl9602c_test_eth_rule *
+rtl9602c_test_dst_police(struct kunit *test, const u8 *dst, const u8 *mask)
+{
+	struct rtl9602c_test_eth_rule *r;
+	struct flow_action_entry *act;
+
+	r = kunit_kzalloc(test, sizeof(*r), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, r);
+	r->rule = flow_rule_alloc(1);
+	KUNIT_ASSERT_NOT_NULL(test, r->rule);
+	KUNIT_ASSERT_EQ(test, kunit_add_action_or_reset(test, rtl9602c_test_kfree,
+							r->rule), 0);
+
+	r->d.used_keys = BIT_ULL(FLOW_DISSECTOR_KEY_CONTROL) |
+			 BIT_ULL(FLOW_DISSECTOR_KEY_BASIC) |
+			 BIT_ULL(FLOW_DISSECTOR_KEY_ETH_ADDRS);
+	r->d.offset[FLOW_DISSECTOR_KEY_CONTROL] =
+		offsetof(struct rtl9602c_test_eth_keys, control);
+	r->d.offset[FLOW_DISSECTOR_KEY_BASIC] =
+		offsetof(struct rtl9602c_test_eth_keys, basic);
+	r->d.offset[FLOW_DISSECTOR_KEY_ETH_ADDRS] =
+		offsetof(struct rtl9602c_test_eth_keys, eth);
+	memcpy(r->key.eth.dst, dst, ETH_ALEN);
+	memcpy(r->mask.eth.dst, mask, ETH_ALEN);
+	r->rule->match.dissector = &r->d;
+	r->rule->match.key = &r->key;
+	r->rule->match.mask = &r->mask;
+
+	act = &r->rule->action.entries[0];
+	act->id = FLOW_ACTION_POLICE;
+	act->police.rate_pkt_ps = 200;
+	act->police.exceed.act_id = FLOW_ACTION_DROP;
+	act->police.notexceed.act_id = FLOW_ACTION_PIPE;
+	return r;
+}
+
+/*
+ * A police of the broadcast address names the broadcast class. One of the
+ * group bit alone names none and is refused before it reaches a register,
+ * with a message that names the devlink parameters of the known-multicast
+ * class. Those program the class: a rate takes the lowest free meter, the
+ * ports set the class's enables and point its selectors at the meter, and
+ * rate 0 turns the class off and gives the meter back.
+ */
+static void rtl9602c_test_storm_known_mc(struct kunit *test)
+{
+	static const u8 bcast[ETH_ALEN] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+	static const u8 group[ETH_ALEN] = { 0x01, 0x00, 0x00, 0x00, 0x00, 0x00 };
+	struct rtl9602c_priv *p = rtl9602c_test_regs_priv(test);
+	struct netlink_ext_ack extack = {};
+	struct flow_cls_offload cls = {};
+	struct rtl9602c_test_eth_rule *r;
+	int rate, ports;
+
+	r = rtl9602c_test_dst_police(test, bcast, bcast);
+	KUNIT_EXPECT_EQ(test, rtl9602c_storm_class_of(r->rule), RTL9602C_STORM_BC);
+	KUNIT_EXPECT_FALSE(test, rtl9602c_flower_is_group_bit(r->rule));
+
+	r = rtl9602c_test_dst_police(test, group, group);
+	KUNIT_EXPECT_EQ(test, rtl9602c_storm_class_of(r->rule), -1);
+	KUNIT_EXPECT_TRUE(test, rtl9602c_flower_is_group_bit(r->rule));
+	cls.rule = r->rule;
+	cls.cookie = 1;
+	cls.common.extack = &extack;
+	KUNIT_EXPECT_EQ(test, rtl9602c_flower_replace(p, 0, &cls), -EOPNOTSUPP);
+	KUNIT_ASSERT_NOT_NULL(test, extack._msg);
+	KUNIT_EXPECT_NOT_NULL(test, strstr(extack._msg, "storm_known_multicast_"));
+	KUNIT_EXPECT_EQ(test, rtl9602c_r(p, RTL9602C_STORM_MCAST_EN), 0U);
+	KUNIT_EXPECT_TRUE(test, bitmap_empty(p->meter_used, RTL9602C_METER_COUNT));
+
+	rate = rtl9602c_storm_param_find(RTL9602C_DEVLINK_PARAM_ID_STORM_MC_RATE);
+	ports = rtl9602c_storm_param_find(RTL9602C_DEVLINK_PARAM_ID_STORM_MC_PORTS);
+	KUNIT_ASSERT_GE(test, rate, 0);
+	KUNIT_ASSERT_GE(test, ports, 0);
+	KUNIT_EXPECT_EQ(test, rtl9602c_storm_param[rate].cls, RTL9602C_STORM_MC);
+	KUNIT_EXPECT_TRUE(test, rtl9602c_storm_param[rate].is_rate);
+	KUNIT_EXPECT_EQ(test, rtl9602c_storm_param[ports].cls, RTL9602C_STORM_MC);
+	KUNIT_EXPECT_FALSE(test, rtl9602c_storm_param[ports].is_rate);
+
+	/* The unknown-multicast class takes meter 0, so this class takes 1. */
+	KUNIT_EXPECT_EQ(test, rtl9602c_storm_ports_set(p, RTL9602C_STORM_MC, BIT(1)),
+			-EINVAL);
+	KUNIT_ASSERT_EQ(test, rtl9602c_storm_rate_set(p, RTL9602C_STORM_UM, 300), 0);
+	KUNIT_ASSERT_EQ(test, rtl9602c_storm_rate_set(p, RTL9602C_STORM_MC, 200), 0);
+	KUNIT_EXPECT_EQ(test, rtl9602c_storm_rate_get(p, RTL9602C_STORM_MC), 200U);
+	KUNIT_EXPECT_EQ(test, FIELD_GET(RTL9602C_METER_CFG_HI_RATE,
+					rtl9602c_r(p, RTL9602C_METER_CFG_HI(1))), 200U);
+	KUNIT_EXPECT_EQ(test, rtl9602c_storm_ports_set(p, RTL9602C_STORM_MC, BIT(1)),
+			0);
+	KUNIT_EXPECT_EQ(test, rtl9602c_r(p, RTL9602C_STORM_MCAST_EN), (u32)BIT(1));
+	KUNIT_EXPECT_EQ(test, rtl9602c_r(p, RTL9602C_STORM_MCAST_METER_SEL) &
+			RTL9602C_STORM_METER_SEL_PORT(1), 1U << 4);
+	KUNIT_EXPECT_EQ(test, rtl9602c_storm_ports_get(p, RTL9602C_STORM_MC),
+			(u32)BIT(1));
+	KUNIT_EXPECT_EQ(test, rtl9602c_r(p, RTL9602C_STORM_UNKNOWN_MCAST_EN), 0U);
+
+	KUNIT_EXPECT_EQ(test, rtl9602c_storm_rate_set(p, RTL9602C_STORM_MC, 0), 0);
+	KUNIT_EXPECT_EQ(test, rtl9602c_r(p, RTL9602C_STORM_MCAST_EN), 0U);
+	KUNIT_EXPECT_EQ(test, rtl9602c_storm_rate_get(p, RTL9602C_STORM_MC), 0U);
+	KUNIT_EXPECT_EQ(test, rtl9602c_r(p, RTL9602C_METER_CFG_HI(1)),
+			(u32)RTL9602C_METER_CFG_HI_RATE_MAX);
+	KUNIT_EXPECT_FALSE(test, test_bit(1, p->meter_used));
+	KUNIT_EXPECT_TRUE(test, test_bit(0, p->meter_used));
+}
+
+#if IS_ENABLED(CONFIG_DCB)
+/* A switch tree of one user port, port 0, and the port's interface. */
+struct rtl9602c_test_tree {
+	struct dsa_switch_tree dst;
+	struct dsa_switch ds;
+	struct dsa_port dp;
+	struct net_device *user;
+};
+
+static const struct dcbnl_rtnl_ops rtl9602c_test_dcbnl_ops;
+
+KUNIT_DEFINE_ACTION_WRAPPER(rtl9602c_test_free_netdev, free_netdev,
+			    struct net_device *);
+
+/* Take out every DSCP entry that the APP table of @user still holds. */
+static void rtl9602c_test_app_flush(void *user)
+{
+	struct dcb_app app = { .selector = IEEE_8021QAZ_APP_SEL_DSCP };
+
+	for (app.protocol = 0; app.protocol < RTL9602C_QOS_DSCP_COUNT;
+	     app.protocol++)
+		for (app.priority = 0; app.priority < RTL9602C_QOS_PRIO_COUNT;
+		     app.priority++)
+			dcb_ieee_delapp(user, &app);
+}
+
+static struct rtl9602c_test_tree *rtl9602c_test_tree(struct kunit *test,
+						     struct rtl9602c_priv *p)
+{
+	struct rtl9602c_test_tree *t;
+
+	t = kunit_kzalloc(test, sizeof(*t), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, t);
+	t->user = alloc_netdev_dummy(0);
+	KUNIT_ASSERT_NOT_NULL(test, t->user);
+	KUNIT_ASSERT_EQ(test, kunit_add_action_or_reset(test,
+							rtl9602c_test_free_netdev,
+							t->user), 0);
+	t->user->dcbnl_ops = &rtl9602c_test_dcbnl_ops;
+	KUNIT_ASSERT_EQ(test, kunit_add_action_or_reset(test,
+							rtl9602c_test_app_flush,
+							t->user), 0);
+
+	INIT_LIST_HEAD(&t->dst.ports);
+	t->ds.dst = &t->dst;
+	t->ds.priv = p;
+	t->dp.ds = &t->ds;
+	t->dp.index = 0;
+	t->dp.type = DSA_PORT_TYPE_USER;
+	t->dp.user = t->user;
+	list_add(&t->dp.list, &t->dst.ports);
+	return t;
+}
+
+/*
+ * An entry added as the DSA core adds one: into the port's table, then the
+ * map at the priority of the entry that dcb_ieee_getapp_mask() finds.
+ */
+static void rtl9602c_test_dscp_add(struct kunit *test,
+				   struct rtl9602c_test_tree *t, u8 dscp,
+				   u8 prio)
+{
+	struct dcb_app app = {
+		.selector = IEEE_8021QAZ_APP_SEL_DSCP,
+		.protocol = dscp,
+		.priority = prio,
+	};
+	u8 mask;
+
+	KUNIT_ASSERT_EQ(test, dcb_ieee_setapp(t->user, &app), 0);
+	mask = dcb_ieee_getapp_mask(t->user, &app);
+	KUNIT_ASSERT_EQ(test, rtl9602c_port_add_dscp_prio(&t->ds, 0, dscp,
+							  __fls(mask)), 0);
+}
+
+/* An entry deleted as the core deletes one: out of the table, then the map. */
+static void rtl9602c_test_dscp_del_entry(struct kunit *test,
+					 struct rtl9602c_test_tree *t, u8 dscp,
+					 u8 prio)
+{
+	struct dcb_app app = {
+		.selector = IEEE_8021QAZ_APP_SEL_DSCP,
+		.protocol = dscp,
+		.priority = prio,
+	};
+
+	KUNIT_ASSERT_EQ(test, dcb_ieee_delapp(t->user, &app), 0);
+	KUNIT_ASSERT_EQ(test, rtl9602c_port_del_dscp_prio(&t->ds, 0, dscp, prio),
+			0);
+}
+
+/*
+ * Deleting an entry maps its DSCP to the newest entry the port's table still
+ * holds for it, or to 0 when none is left. `dcb app replace` from 10:5 to
+ * 10:7 adds 10:7 and then deletes 10:5 and 10:0, the entry DSA read from the
+ * switch at registration: the map stays at 7. Deleting an entry the map no
+ * longer follows leaves the map alone, and the other entries of the map's
+ * word are left as they are.
+ */
+static void rtl9602c_test_dscp_del(struct kunit *test)
+{
+	struct rtl9602c_priv *p = rtl9602c_test_regs_priv(test);
+	struct rtl9602c_test_tree *t = rtl9602c_test_tree(test, p);
+
+	rtl9602c_test_dscp_add(test, t, 10, 0);
+	rtl9602c_test_dscp_add(test, t, 11, 6);
+	rtl9602c_test_dscp_add(test, t, 10, 5);
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_get_dscp_prio(&t->ds, 0, 10), 5);
+
+	rtl9602c_test_dscp_add(test, t, 10, 7);
+	rtl9602c_test_dscp_del_entry(test, t, 10, 5);
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_get_dscp_prio(&t->ds, 0, 10), 7);
+	rtl9602c_test_dscp_del_entry(test, t, 10, 0);
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_get_dscp_prio(&t->ds, 0, 10), 7);
+
+	rtl9602c_test_dscp_add(test, t, 10, 3);
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_get_dscp_prio(&t->ds, 0, 10), 3);
+	rtl9602c_test_dscp_del_entry(test, t, 10, 3);
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_get_dscp_prio(&t->ds, 0, 10), 7);
+
+	rtl9602c_test_dscp_add(test, t, 10, 3);
+	rtl9602c_test_dscp_del_entry(test, t, 10, 7);
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_get_dscp_prio(&t->ds, 0, 10), 3);
+
+	rtl9602c_test_dscp_del_entry(test, t, 10, 3);
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_get_dscp_prio(&t->ds, 0, 10), 0);
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_get_dscp_prio(&t->ds, 0, 11), 6);
+}
+#endif
+
 static struct kunit_case rtl9602c_offload_test_cases[] = {
 	KUNIT_CASE(rtl9602c_test_napt_example),
 	KUNIT_CASE(rtl9602c_test_napt_rem_hash),
@@ -1608,6 +1955,11 @@ static struct kunit_case rtl9602c_offload_test_cases[] = {
 	KUNIT_CASE(rtl9602c_test_vlan_two_tags),
 	KUNIT_CASE(rtl9602c_test_vlan_two_tags_flow),
 	KUNIT_CASE(rtl9602c_test_vlan_etype),
+	KUNIT_CASE(rtl9602c_test_pri_reset),
+	KUNIT_CASE(rtl9602c_test_storm_known_mc),
+#if IS_ENABLED(CONFIG_DCB)
+	KUNIT_CASE(rtl9602c_test_dscp_del),
+#endif
 	{ }
 };
 

@@ -174,8 +174,8 @@ Each item names the page that describes it.
   the bridge's other ports itself.
 - Filtering and quality of service. ``tc`` flower rules that drop, trap or
   pass and count become ACL rules, a rule that rewrites a C-VID a classifier
-  entry, and a rule that polices broadcast, multicast or ARP by packet rate
-  storm control; a matchall police is the port's ingress policer, ``tc`` tbf
+  entry, and a rule that polices broadcast or ARP by packet rate storm
+  control; a matchall police is the port's ingress policer, ``tc`` tbf
   and ets set the egress shaper and scheduler of a port, and DCB sets the
   default priority, the DSCP map and the trust order of PCP and DSCP
   (*acl-qos*). The DoS checks, the storm-control classes that ``tc`` cannot
@@ -2145,10 +2145,13 @@ A step that belongs to another page is named and handed over.
     (*acl-qos*). Purpose: a latch left from before would read as a policed drop
     that never happened. (T)
 11. Write the ACL, the classifier, the priority maps, the PCP remark, the
-    policer, the scheduler and the shaper as a full chip reset leaves them
+    policer, the scheduler and the shaper as a full chip reset leaves them,
+    and of the priority weights the PCP's at 7 and the port source's at 1
     (*acl-qos*).
     Purpose: no rule, entry or limit that an earlier kernel wrote stays in
-    force with no record of it in the driver. (M)
+    force with no record of it in the driver, and the weights say which source
+    decides a frame's priority, which every weight at 0 does not. (M; the
+    weights T)
 12. Limit the frames that the CPU port's queues 0 to 6 hand the CPU to 5000 a
     second (*acl-qos*). Purpose: the switch drops a flood to the CPU before it
     takes the CPU's time. (M)

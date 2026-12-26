@@ -72,8 +72,8 @@ thresholds and instruments.
      - "The classifier"
    * - Storm control
      - Seven classes of frames entering a port.
-     - A ``tc`` flower rule with ``police pkts_rate`` for broadcast, multicast
-       and ARP; devlink parameters for the other four classes.
+     - A ``tc`` flower rule with ``police pkts_rate`` for broadcast and ARP;
+       devlink parameters for the other five classes.
      - "Meters", "Storm control"
    * - Ingress policer
      - All frames entering a port.
@@ -120,15 +120,16 @@ Four things carry the function:
 - A flower rule on the ingress of a user port goes to one block, by what it
   matches and what it does. One ``drop``, ``trap`` or ``pass`` action makes an
   ACL rule.
-  A destination address of all ones or of the group bit alone, or an exact ARP
-  EtherType with no VLAN match, together with one ``police`` action, makes a
-  storm-control rule. A VLAN match with one ``vlan modify`` action makes a
-  classifier entry (see "The ACL", "Storm control" and "The classifier").
+  A destination address of all ones, or an exact ARP EtherType with no VLAN
+  match, together with one ``police`` action, makes a storm-control rule; a
+  ``police`` of the group bit alone is refused. A VLAN match with one ``vlan
+  modify`` action makes a classifier entry (see "The ACL", "Storm control" and
+  "The classifier").
 - A matchall rule with ``police`` is the ingress policer of the port, a tbf or
   ets qdisc sets the shaper or the scheduler, and DCB sets the priority maps.
   DSA hands all of these to the driver as calls of ``struct dsa_switch_ops``.
 - The blocks that ``tc`` and DCB have no words for are reached through devlink
-  parameters and a region: the DoS checks, the four storm-control classes that
+  parameters and a region: the DoS checks, the five storm-control classes that
   a flower rule cannot describe, loop detection and the frame capture.
 - The driver keeps the bookkeeping of the rules and qdiscs that it installed
   and nothing else; the hardware holds the state. A warm reboot and a driver
@@ -363,8 +364,10 @@ full chip reset leaves it (see "Setup for these blocks").
        port 1 ``0x00249000``, port 2 ``0x006d2240``, port 3 ``0x00fac688``),
        every queue strict at weight 1 and under no packet rate, the shaper and
        the policer at their highest rate; the DSCP map, the port-priority word
-       and the priority-selection weights at 0. The ACL templates are left: no
-       rule names one until the driver writes it again.
+       and the priority-selection weights at 0, but for the weights of the PCP
+       and of the port source, which setup sets (see "Priority selection and
+       the DCB maps"). The ACL templates are left: no rule names one until the
+       driver writes it again.
      - M
      - The ``qos`` view read these values after a reset by the watchdog, which
        is a full chip reset, on a kernel that writes none of them; ``cf`` then
@@ -753,8 +756,9 @@ to an ACL rule.
      - Checked by
    * - A flower rule on ingress whose single action is ``drop``, ``trap`` or
        ``pass`` becomes one ACL rule, a rule on the broadcast address, the
-       group bit or ARP included; only a ``police`` of those is storm control
-       (see "Storm control"). Accepted matches: EtherType, IP protocol, destination and
+       group bit or ARP included; a ``police`` of the broadcast address or of
+       ARP is storm control, and one of the group bit is refused (see "Storm
+       control"). Accepted matches: EtherType, IP protocol, destination and
        source MAC and IPv4 addresses (with masks), L4 source and destination
        ports, and the type and code of ICMP and ICMPv6 (see "The parser's
        field selectors"); the EtherType of a PPPoE session, which flower
@@ -1876,8 +1880,8 @@ Storm control
 =============
 
 Storm control limits how fast frames of a class enter a port. There are seven
-classes: unknown unicast, unknown multicast, multicast, broadcast, ARP, DHCP,
-and IGMP with MLD. Each class has an enable register, with one bit for each
+classes: unknown unicast, unknown multicast, known multicast, broadcast, ARP,
+DHCP, and IGMP with MLD. Each class has an enable register, with one bit for each
 port, and a meter-select register, with four bits for each port that name one
 of the sixteen meters. A port polices a class when its bit is set: the frames of
 that class entering the port count against the selected meter, and the meter
@@ -1900,10 +1904,10 @@ meters from the same pool of sixteen.
      - ``RTL9602C_STORM_UNKNOWN_UCAST_EN`` (``0x017040``)
      - ``RTL9602C_STORM_UNKNOWN_UCAST_METER_SEL`` (``0x017050``)
      - devlink
-   * - Multicast (``RTL9602C_STORM_MC``)
+   * - Known multicast (``RTL9602C_STORM_MC``)
      - ``RTL9602C_STORM_MCAST_EN`` (``0x017044``)
      - ``RTL9602C_STORM_MCAST_METER_SEL`` (``0x017054``)
-     - ``tc``, a destination with the group bit
+     - devlink
    * - Broadcast (``RTL9602C_STORM_BC``)
      - ``RTL9602C_STORM_BCAST_EN`` (``0x017048``)
      - ``RTL9602C_STORM_BCAST_METER_SEL`` (``0x017058``)
@@ -1925,15 +1929,18 @@ The driver's table ``rtl9602c_storm_class[]`` pairs each class with its two
 registers; ``RTL9602C_STORM_NCLASS`` (7) is its length, and its numbering is the
 table's own, not a hardware value.
 
-A flower rule with ``police pkts_rate`` reaches three classes: broadcast,
-multicast and ARP. Each such rule takes a meter of its own, programmed at the
-rule's rate, and binds it to its class on the rule's port. The other four
-classes are reached through devlink, one packet rate and one port mask for each:
+A flower rule with ``police pkts_rate`` reaches two classes: broadcast and ARP.
+Each such rule takes a meter of its own, programmed at the rule's rate, and
+binds it to its class on the rule's port. The other five classes are reached
+through devlink, one packet rate and one port mask for each:
 ``storm_unknown_unicast_pps`` and ``_ports``, ``storm_unknown_multicast_pps``
-and ``_ports``, ``storm_dhcp_pps`` and ``_ports``, and ``storm_igmp_mld_pps``
-and ``_ports``. The unknown classes are defined by what the address tables hold
-and not by a field of the frame, and the DHCP and IGMP classes are taken to be
-wider than one flower rule (see the rows below). Setting the rate takes a meter
+and ``_ports``, ``storm_known_multicast_pps`` and ``_ports``,
+``storm_dhcp_pps`` and ``_ports``, and ``storm_igmp_mld_pps`` and ``_ports``.
+The unknown and known classes are defined by what the address tables hold and
+not by a field of the frame, and the DHCP and IGMP classes are taken to be
+wider than one flower rule (see the rows below). No class takes every frame
+with the group bit, so a flower rule that polices the group bit alone is
+refused. Setting the rate takes a meter
 and programs it; setting the ports enables the class on them::
 
     devlink dev param set platform/1b000000.switch \
@@ -1962,40 +1969,51 @@ assumption about the controls after the first are on the *bridging* page,
    * - Each of the seven classes has an enable register and a meter-select
        register (``RTL9602C_STORM_METER_SEL_PORT(p)``, four bits per port at bit
        4p), the registers of the table above. All enables and selectors are 0
-       out of reset. The unknown-multicast, unknown-unicast and broadcast
-       classes police as set.
+       out of reset. Each class polices as set the frames of its class that the
+       switch forwards.
      - M
-     - Broadcast, through ``tc``: 267 of 800 frames arrived at ``pkts_rate
-       100``, 801 with no rule. Unknown unicast, through devlink: offered at 322
-       frames/s against 200, 202 frames/s arrived. Unknown multicast, at 1
-       packet/s: the frames were caught dropped by the frame capture.
-   * - The multicast, ARP, DHCP and IGMP classes police their own frames at the
-       rate set, as the first three do.
-     - I
-     - They have been configured through ``tc`` or devlink and read back, and
-       never offered matching traffic. Each class policing its own frames at a
-       set rate would confirm it.
+     - 4000 frames of each class from the host side at 2000 frames/s, bridged
+       to the PON port, the class at 200 packets/s on port 0: 416 passed for
+       each of the seven, and 4000 with the class off. Earlier: broadcast,
+       through ``tc``, 267 of 800 frames at ``pkts_rate 100`` and 801 with no
+       rule; unknown unicast, through devlink, 202 frames/s of 322 against 200;
+       unknown multicast at 1 packet/s, the frames caught dropped by the frame
+       capture.
    * - The unknown-unicast class is unicast to an address that the switch has
        not learned; the unknown-multicast class is multicast to a group that no
-       table holds, the reserved addresses included unless they are exempted.
+       table holds, the reserved addresses included unless they are exempted;
+       the known-multicast class is multicast to a group that the address
+       table holds.
      - M
-     - The measurements of the first row.
+     - Frames to a group that the bridge holds for the host, in the run of the
+       first row: 416 passed under the known-multicast class, set then by a
+       ``tc`` rule on the group bit, which bound that class until the driver
+       refused it. Before the group was in the table, the same frames passed
+       4000 under that rule and 416 under the unknown-multicast class.
+   * - No class polices frames that an ACL rule traps to the CPU, and the IGMP
+       and MLD class polices the copy of an IGMP frame that the switch
+       forwards, not the copy for the CPU: those reach the CPU under the CPU
+       limit alone (see "The limit on frames to the CPU").
+     - M
+     - In the run of the first row, the IGMP frames reached the PON port 416
+       times and the CPU 4000 times; with the classes of broadcast and of known
+       multicast in force, 4004 of 4000 broadcasts and 4000 of 4000 multicasts
+       of a VLAN whose frames an ACL rule traps reached the CPU.
    * - The driver writes the meter selector before it sets the class's port bit,
        so that a newly enabled class is never live against another class's meter
        (a selector reads 0 at reset, naming meter 0).
      - T
      - The storm-control rates match their settings.
    * - Through ``tc``: ``flower dst_mac ff:ff:ff:ff:ff:ff`` (full mask) is the
-       broadcast class, ``flower dst_mac 01:00:00:00:00:00/01:00:00:00:00:00``
-       the multicast class, and ``flower protocol arp`` without a VLAN match the
-       ARP class. The rule matches its class and nothing else, since the class
+       broadcast class, and ``flower protocol arp`` without a VLAN match the ARP
+       class. The rule matches its class and nothing else, since the class
        is policed whole: any other key, such as an EtherType beside a
        destination, an IP protocol, a port or a VLAN, is refused, as are a
        source-address match and any other destination or mask. The one action
        is ``police pkts_rate N``, passing what conforms and dropping what
        exceeds, with no byte rate, peak rate, average rate or overhead; a rule
-       on the same frames with another action is an ACL rule (see "The ACL"). Each
-       rule takes its own meter, programmed in packet mode at N (at most
+       on the same frames with another action is an ACL rule (see "The ACL").
+       Each rule takes its own meter, programmed in packet mode at N (at most
        ``RTL9602C_METER_CFG_HI_RATE_MAX``) and bound to its class on its port.
        The burst of ``police`` is not programmed: every meter gets the default
        bucket.
@@ -2023,9 +2041,22 @@ assumption about the controls after the first are on the *bridging* page,
        with only the priority-20 rule left. The broadcast class's selector in
        ``qos`` followed: meter 0, 0, 2, 0, 2 and 1, the class enabled
        throughout.
-   * - The destination-address shapes of the previous row: the group bit is the
+   * - ``flower dst_mac 01:00:00:00:00:00/01:00:00:00:00:00`` with ``police``
+       is refused (``-EOPNOTSUPP``) with a message that names the broadcast
+       rule and the devlink parameters of the two multicast classes. Every
+       multicast frame carries the group bit, and so does the broadcast
+       address, while the switch polices those frames as three classes,
+       broadcast, known multicast and unknown multicast, each on a meter of its
+       own. A rule on the group bit with ``drop``, ``trap`` or ``pass`` is an
+       ACL rule.
+     - M, T
+     - M: before the driver refused the rule, it bound the known-multicast
+       class, and frames to a group that no table held passed it 4000 of 4000
+       (first rows). T: the KUnit case ``rtl9602c_test_storm_known_mc`` reads
+       the refusal and its message, with no meter taken and no class enabled.
+   * - The destination-address shapes of the rows above: the group bit is the
        least significant bit of the first octet, and all ones is the broadcast
-       address.
+       address, which carries the group bit.
      - P
      - IEEE 802.3, clause 3.2.3.
    * - Through devlink, one packet rate per class and a port mask for the ports
@@ -2042,7 +2073,10 @@ assumption about the controls after the first are on the *bridging* page,
      - M: setting ``storm_unknown_unicast_pps`` to 200 left the class off until
        ``storm_unknown_unicast_ports`` was set to 1; after the registers were
        cleared from outside the driver, both parameters read 0. T: the
-       storm-control rates match their settings.
+       storm-control rates match their settings, and the KUnit case
+       ``rtl9602c_test_storm_known_mc`` sets the known-multicast class's rate
+       and ports and reads its meter, enables and selectors, and the meter
+       given back at rate 0.
    * - The DHCP class takes UDP ports 67 and 68 in either direction and the IGMP
        class takes MLD as well, which no single flower rule expresses; that is
        why those two classes are reached through devlink only.
@@ -2428,7 +2462,9 @@ scheduler").
 The driver sets these through DCB. ``dcb app add ... dscp-prio`` writes an entry
 of the DSCP map, ``dcb app add ... default-prio`` sets the default priority of
 the port, and ``dcb apptrust`` sets the weights of PCP and DSCP, which fixes the
-order in which they are trusted::
+order in which they are trusted. Setup trusts the PCP alone, and gives the port
+source the lightest weight, so that a frame no trusted source decides takes its
+port's default priority::
 
     dcb apptrust set dev sfp order pcp dscp
     dcb app add dev sfp dscp-prio 46:5
@@ -2454,23 +2490,42 @@ the priority-to-queue map turns it into a queue.
    * - The switch gives each frame an internal priority, one of
        ``RTL9602C_QOS_PRIO_COUNT`` (8), taken from sources (the ingress port,
        the 802.1Q PCP, the DSCP and others that the driver does not use), each
-       with a 3-bit weight; weight 0 means the source is not consulted. All
-       weights read 0 out of reset. An untagged frame is then priority 0, and a
-       tagged one takes the priority of its PCP.
+       with a 3-bit weight. All weights read 0 out of reset, and then a tagged
+       frame takes the priority of its PCP, and a frame whose DSCP the map
+       gives a priority takes that priority as well: no order of ``dcb
+       apptrust`` describes it, while the weights read as no source trusted.
      - M
      - After ``dcb apptrust set dev sfp order pcp dscp`` and ``dcb app add dev
        sfp dscp-prio 46:5``, frames with DSCP 46 were captured with internal
        priority 5 and the same frames with DSCP 0 with priority 0. With no
        weight set, tagged frames with PCP 3 and with PCP 0 were remarked by
        entries 3 and 0 of the remark map, which takes the internal priority
-       (next rows); with the port's default priority at 4, whose weight the
-       driver sets to 1, both by entry 4.
+       (next rows); with the port's default priority at 4 and the port source
+       at weight 1, both by entry 4. With no weight set, 500 echo requests to
+       the stick from the host side, tagged with PCP 0 and carrying DSCP 10,
+       arrived on the CPU's ring of priority 7 under ``dscp-prio 10:7`` (see
+       the *CPU port* page for the rings).
    * - Of several sources that apply to a frame, the one with the heaviest
-       weight decides its priority.
-     - I
-     - The driver depends on it for the order in ``dcb apptrust``. A tagged
-       frame with a PCP and a DSCP that map to different priorities, captured
-       under both orders, would confirm it.
+       weight decides its priority, and a source of weight 0 is left out while
+       another source has a weight.
+     - M
+     - The echo requests of the previous row, under ``dscp-prio 10:7``: with
+       PCP at 7 and DSCP at 6 they took priority 0, with DSCP at 7 and PCP at 6
+       priority 7, with DSCP at 7 and the port source at 1 priority 7, and with
+       the port source at 1 alone the port's default priority, 0 or 7 as set.
+   * - Setup writes the first weight table with the PCP at
+       ``RTL9602C_QOS_PRIO_WEIGHT_MAX`` (7), the port source at 1 and every
+       other source at 0, and puts that table in force
+       (``rtl9602c_pri_reset()``): a tagged frame takes the priority of its
+       PCP, as out of reset, the DSCP map applies once DSCP is trusted, a frame
+       no trusted source decides takes its port's default priority, and ``dcb
+       apptrust`` reads ``pcp``. The order belongs to no port, so the first
+       port to set one owns it (below).
+     - T
+     - The KUnit case ``rtl9602c_test_pri_reset`` writes every map, weight and
+       the table index first, and reads the weights, the maps and the order
+       after setup's writes, after an order of DSCP alone, after an empty order
+       and after a default priority.
    * - ``RTL9602C_QOS_PRIO_WEIGHT`` (``0x01c0f4``) is two weight tables, one
        word each; ``RTL9602C_QOS_PRIO_WEIGHT_SEL`` (``0x01c0fc``) bit 0,
        ``RTL9602C_QOS_PRIO_WEIGHT_SEL_IDX``, names the one in force. The driver
@@ -2479,12 +2534,16 @@ the priority-to-queue map turns it into a queue.
      - T
      - The scheduling checks, whose two traffic classes differ only in DSCP,
        share the port as the priorities of the DSCP map ask.
-   * - ``RTL9602C_QOS_PRIO_WEIGHT_PCP`` is s = 1 and
-       ``RTL9602C_QOS_PRIO_WEIGHT_PORT`` s = 0.
-     - I
-     - They have been written and read back only. A tagged frame classified by
-       PCP under ``dcb apptrust ... order pcp``, and an untagged one by the port
-       default priority, would confirm them.
+   * - ``RTL9602C_QOS_PRIO_WEIGHT_PORT`` is s = 0 and
+       ``RTL9602C_QOS_PRIO_WEIGHT_PCP`` s = 1.
+     - M, I
+     - M, the port source: with weight 1 at bits 2 to 0 and no other weight,
+       the echo requests of the first row took the port's default priority, 0
+       or 7 as set. I, the PCP: with weight 7 at bits 5 to 3 frames of PCP 0
+       took priority 0 over the DSCP map's 7, which a source at s = 1 other
+       than the PCP could also have given them. A tagged frame of PCP 3
+       classified as 3 under setup's weights, as ``data.pcp-rewrite`` needs,
+       would confirm it.
    * - The priority maps pack ten 3-bit entries into a word
        (``RTL9602C_QOS_MAP_PER_WORD``, ``RTL9602C_QOS_MAP_ENTRY_BITS``): entry i
        is in word i/10 at bits 3(i mod 10) + 2 to 3(i mod 10).
@@ -2492,25 +2551,39 @@ the priority-to-queue map turns it into a queue.
      - The scheduling checks: DSCP 10 and 46 are entries in words 1 and 4.
    * - ``RTL9602C_QOS_DSCP_TO_PRIO`` (``0x01c0d4``): ``RTL9602C_QOS_DSCP_COUNT``
        (64) entries mapping DSCP to internal priority, one table for the whole
-       switch, all 0 out of reset. ``dcb app add ... dscp-prio`` writes an entry
-       and ``del`` writes it back to 0. Frames entering by the PON port are
+       switch, all 0 out of reset. Frames entering by the PON port are
        classified by the same table.
      - T
      - ``dcb app add dev sfp dscp-prio 46:5 10:2`` classifies frames that enter
        by the PON port.
+   * - A port's APP table may hold several entries for one DSCP, the map one
+       priority. ``dcb app add ... dscp-prio`` maps the DSCP to the priority of
+       the entry that ``dcb_ieee_getapp_mask()`` finds for it, the newest, as
+       DSA asks, and deleting an entry maps the DSCP the same way to the
+       entries that remain, or to 0 when none is left. So ``dcb app replace``,
+       which adds the new entry before it deletes the old ones, leaves the new
+       priority in the map, and deleting an entry the map no longer follows
+       leaves the map alone.
+     - T, M
+     - T: the KUnit case ``rtl9602c_test_dscp_del`` adds and deletes entries
+       as DSA does, over registers in memory. M, before the change, which wrote
+       0 on every delete: with DSCP trusted, echo requests carrying DSCP 10
+       left the CPU's ring for priority 7 after ``dcb app replace`` from 10:5
+       to 10:7, and after deleting 10:3 beside 10:7, while ``dcb app show``
+       listed 10:7.
    * - The DS field carries a 6-bit DSCP, 64 codepoints; the 802.1Q tag carries
        a 3-bit PCP and a 12-bit VID.
      - P
      - RFC 2474, section 3; IEEE 802.1Q, clause 9.6.
    * - ``RTL9602C_QOS_PORT_PRIO`` (``0x01c0f0``): each port's default priority,
        3 bits per port in one word, all 0 out of reset. ``dcb`` default priority
-       writes the port's entry and, if the port source's weight is 0, sets it to
-       1, the lightest, so that the default applies and any trusted source
-       outranks it.
-     - I
-     - They have been written and read back only. An untagged frame without DSCP
-       trust on a port with default priority 5, captured with priority 5, would
-       confirm them.
+       writes the port's entry; the port source weighs 1 from setup, the
+       lightest, so that the default applies to a frame no trusted source
+       decides and any trusted source outranks it.
+     - M
+     - ``dcb app add dev sfp default-prio 7`` with no source trusted gave the
+       echo requests of the first row priority 7, and with DSCP trusted and
+       ``dscp-prio 10:0`` priority 0.
    * - ``dcb apptrust``: the weight table is switch-wide, so the first port to
        set an order owns it and another port asking for a different order is
        refused (``-EOPNOTSUPP``). PCP and DSCP only, at most

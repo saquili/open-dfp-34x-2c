@@ -16,8 +16,8 @@ Overview
 
 The driver implements these devlink objects and no others:
 
-- 30 driver-specific parameters, all of mode ``runtime``. They configure the
-  malformed-frame (DoS) checks, the four storm-control classes that ``tc``
+- 32 driver-specific parameters, all of mode ``runtime``. They configure the
+  malformed-frame (DoS) checks, the five storm-control classes that ``tc``
   cannot describe, the limit on the frames handed to the CPU, the TTL of
   routed frames, the SFP lane, the header capture, loop detection, the ONU's
   serial number and password, whether the OLT has disabled the ONU, and the
@@ -118,7 +118,7 @@ Interfaces to user space
 ------------------------
 
 - ``devlink dev show`` and ``devlink dev info platform/1b000000.switch``.
-- ``devlink dev param show`` and ``devlink dev param set`` on the 30
+- ``devlink dev param show`` and ``devlink dev param set`` on the 32
   parameters.
 - ``devlink region show``, ``new``, ``read``, ``dump`` and ``del`` on
   ``platform/1b000000.switch/frame_capture``.
@@ -132,13 +132,13 @@ Tests
 
 The kselftests in ``tools/testing/selftests/drivers/net/rtl9602c`` check what
 this page states of the parameters and the region, and of the filters of
-``tc`` that the switch carries out, on a board: ``devlink_params.sh`` (the 30
+``tc`` that the switch carries out, on a board: ``devlink_params.sh`` (the 32
 names, a value read back, a value out of range refused, the storm-control
 classes, the refusals of the lane and of the mode ``driverinit``, the reply of
 the info command), ``devlink_region.sh`` (a snapshot refused while the capture
 never latches and taken when it does) and ``tc_offload.sh`` (a filter by VLAN
-or address in the switch, and one the switch cannot carry out refused with the
-driver's words). They are written for a POSIX shell and BusyBox, put back what
+or address in the switch, and one the switch cannot carry out, a police of the
+group bit among them, refused with the driver's words). They are written for a POSIX shell and BusyBox, put back what
 they change, and report that they are skipped on a machine without the
 switch::
 
@@ -171,9 +171,9 @@ on an OLT; the storm-control rates match their settings.
 Parameters
 ==========
 
-All 30 parameters are driver-specific, of type bool, u8, u32 or string, and of
+All 32 parameters are driver-specific, of type bool, u8, u32 or string, and of
 mode ``runtime``: a value takes effect at once. There are six for the DoS
-checks, eight for storm control, one for the limit on the frames handed to the
+checks, ten for storm control, one for the limit on the frames handed to the
 CPU, one for the TTL of routed frames, two for the SFP lane, four for the header
 capture, three for loop detection, three for the ONU's serial number, its
 password and whether the OLT has disabled it, and two for the PTP transparent
@@ -241,15 +241,16 @@ false, which user space that keeps a disable across a restart sets again.
    * - Fact
      - Tag
      - Checked by
-   * - The driver registers 30 parameters, all of mode ``runtime``, at setup.
+   * - The driver registers 32 parameters, all of mode ``runtime``, at setup.
      - M, I
      - M: ``devlink dev param show platform/1b000000.switch`` listed the first
        24 after boot, and every measurement below sets or reads one of them;
        ``ptp_transparent_clock`` and ``ptp_path_delay_ns`` were listed, and
        ``gpon_disabled`` was read and set on the board (its row under "GPON
-       serial number"). I: ``l3_ttl_decrement``, ``sfp_lane`` and
-       ``sfp_lane_now``, added since, are read from the code until they are
-       listed after a boot.
+       serial number"). I: ``l3_ttl_decrement``, ``sfp_lane``,
+       ``sfp_lane_now``, ``storm_known_multicast_ports`` and
+       ``storm_known_multicast_pps``, added since, are read from the code until
+       they are listed after a boot.
    * - Every range check is made in the set callback, and a value too wide for
        its field is refused with ``-ERANGE``, not truncated.
      - M
@@ -411,15 +412,18 @@ Storm control
 -------------
 
 Storm control limits the rate of a class of frames entering a port by giving
-the class one of the sixteen shared meters. ``tc`` reaches three classes,
-broadcast, multicast and ARP. Devlink reaches the other four, each with a rate
-in packets per second and a mask of the ports it applies to: unknown unicast,
-unknown multicast, DHCP, and IGMP with MLD. Unknown unicast is unicast to an
-address that the switch has not learned, and unknown multicast is multicast to
-a group that no table holds; the five reserved group addresses of spanning
+the class one of the sixteen shared meters. ``tc`` reaches two classes,
+broadcast and ARP. Devlink reaches the other five, each with a rate in packets
+per second and a mask of the ports it applies to: unknown unicast, unknown
+multicast, known multicast, DHCP, and IGMP with MLD. Unknown unicast is unicast
+to an address that the switch has not learned, unknown multicast is multicast
+to a group that no table holds, and known multicast is multicast to a group
+that the address table holds; the five reserved group addresses of spanning
 tree, pause, the Slow Protocols, 802.1X and LLDP are exempt from the
-unknown-multicast limit. The meters are one pool, shared with the storm-control
-rules of ``tc``. The meters, their unit and the classes are on
+unknown-multicast limit. Multicast as a whole, the group bit of a ``tc`` rule,
+is no class: a ``police`` of it is refused. The meters are one pool, shared
+with the storm-control rules of ``tc``. The meters, their unit and the classes
+are on
 Documentation/networking/dsa/rtl9602c-acl-qos.rst ("Storm control"), and the
 exempt addresses on Documentation/networking/dsa/rtl9602c-bridging.rst.
 
@@ -462,6 +466,17 @@ meter back.
      - runtime
      - The rate of the unknown-multicast class; otherwise as
        ``storm_unknown_unicast_pps``.
+   * - ``storm_known_multicast_ports``
+     - u32
+     - runtime
+     - The ports that limit the known-multicast class, multicast to the groups
+       that the address table holds; otherwise as
+       ``storm_unknown_unicast_ports``.
+   * - ``storm_known_multicast_pps``
+     - u32
+     - runtime
+     - The rate of the known-multicast class; otherwise as
+       ``storm_unknown_unicast_pps``.
    * - ``storm_dhcp_ports``
      - u32
      - runtime
@@ -496,7 +511,7 @@ To limit unknown-unicast frames entering ``sfp`` to 200 packets per second::
    * - Fact
      - Tag
      - Checked by
-   * - Each of the four classes has a rate and a port mask, as in the table
+   * - Each of the five classes has a rate and a port mask, as in the table
        above. Reads come from the hardware: the ports from the class's enable
        register, the rate from the meter that the class owns, a meter at its
        maximum reading 0. The driver records only which meter a class owns,
@@ -505,18 +520,32 @@ To limit unknown-unicast frames entering ``sfp`` to 200 packets per second::
      - M: ``storm_unknown_unicast_pps`` 200 left the class off until
        ``storm_unknown_unicast_ports`` 1 turned it on; after the registers
        were cleared from outside the driver, both parameters read 0. T: the
-       storm-control rates match their settings.
-   * - The unknown-unicast and unknown-multicast classes limit as set.
+       storm-control rates match their settings, and the KUnit case
+       ``rtl9602c_test_storm_known_mc`` sets the known-multicast class's rate
+       and ports and reads its meter, its enables and its selectors.
+   * - The five classes limit as set the frames that the switch forwards: the
+       unknown-unicast class unicast to an unlearned address, the
+       unknown-multicast class multicast to a group that no table holds, the
+       known-multicast class multicast to a group that the address table holds,
+       the DHCP class DHCP, and the IGMP and MLD class IGMP.
      - M
-     - Unknown unicast offered at 322 frames/s against a rate of 200: 202
-       frames/s arrived. Unknown multicast at 1 packet/s: the frames were
-       caught dropped by the frame capture.
-   * - The DHCP class and the IGMP and MLD class limit their own frames at the
-       rate set.
-     - I
-     - They have been configured through devlink and read back, and never
-       offered matching traffic. Each class limiting DHCP server, DHCP client
-       and MLD frames at a set rate would confirm it.
+     - 4000 frames of each class from the host side at 2000 frames/s, bridged
+       to the PON port, the class at 200 packets/s on port 0: 416 passed for
+       each of the five, and 4000 with the class off. The known-multicast
+       class was set then by a ``tc`` rule on the group bit, which bound that
+       class until the driver refused it, and its frames went to a group that
+       the bridge holds for the host. Before the group was in the table, the
+       same frames passed 4000 under that rule and 416 under the
+       unknown-multicast class. Earlier, unknown unicast at 322 frames/s
+       against 200: 202 frames/s arrived.
+   * - The IGMP and MLD class limits the copy of an IGMP frame that the switch
+       forwards, not the copy for the CPU, and no class limits frames that an
+       ACL rule traps to the CPU: those are limited by ``cpu_rx_pps`` alone.
+     - M
+     - In the run of the previous row, the IGMP frames reached the PON port 416
+       times and the CPU 4000 times. With the classes of broadcast and of
+       multicast in force, 4004 of 4000 broadcasts and 4000 of 4000 multicasts
+       of the management VLAN, which an ACL rule traps, reached the CPU.
    * - The DHCP class takes UDP ports 67 and 68 in either direction, and the
        IGMP class takes MLD as well, which no single flower rule expresses;
        that is why devlink reaches them.
