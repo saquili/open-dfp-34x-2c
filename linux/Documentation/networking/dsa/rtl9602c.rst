@@ -174,8 +174,8 @@ Each item names the page that describes it.
   the bridge's other ports itself.
 - Filtering and quality of service. ``tc`` flower rules that drop, trap or
   pass and count become ACL rules, a rule that rewrites a C-VID a classifier
-  entry, and a rule that polices broadcast, multicast or ARP by packet rate
-  storm control; a matchall police is the port's ingress policer, ``tc`` tbf
+  entry, and a rule that polices broadcast or ARP by packet rate storm
+  control; a matchall police is the port's ingress policer, ``tc`` tbf
   and ets set the egress shaper and scheduler of a port, and DCB sets the
   default priority, the DSCP map and the trust order of PCP and DSCP
   (*acl-qos*). The DoS checks, the storm-control classes that ``tc`` cannot

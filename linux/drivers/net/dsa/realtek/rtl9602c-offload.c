@@ -4,8 +4,8 @@
  *
  * The switch's filtering and QoS, as tc and DCB offloads. A flower rule that
  * drops or traps becomes an ACL rule, and one that rewrites a C-VID a
- * classifier entry; one that polices broadcast, multicast or ARP by packet rate
- * becomes storm control, on one of the sixteen meters the devlink storm-control
+ * classifier entry; one that polices broadcast or ARP by packet rate becomes
+ * storm control, on one of the sixteen meters the devlink storm-control
  * parameters also draw from; a matchall police is the port's ingress policer.
  * The classifier also holds the entries that give each frame the switch
  * forwards to the PON port its GEM stream. DCB sets the default priority, the
@@ -83,10 +83,10 @@
 /*
  * The storm-control classes, indexed by RTL9602C_STORM_UM to
  * RTL9602C_STORM_IGMP: each has an enable register, one bit per port, and a
- * meter selector, four bits per port naming one of the sixteen meters. The
- * unknown-unicast, unknown-multicast and broadcast classes police as set
- * (measured on this board); that the multicast, ARP, DHCP and IGMP classes do
- * is not verified.
+ * meter selector, four bits per port naming one of the sixteen meters. Each
+ * class polices the frames it forwards as set, and the multicast class takes
+ * the groups that the address table holds, the unknown-multicast class the
+ * others (measured on this board).
  */
 const struct rtl9602c_storm_class_row rtl9602c_storm_class[] = {
 	{ "unknown-multicast",	RTL9602C_STORM_UNKNOWN_MCAST_EN,
@@ -1500,32 +1500,48 @@ static int rtl9602c_storm_del(struct rtl9602c_priv *p, unsigned long cookie)
 }
 
 /*
+ * Whether a flower rule's destination match is @addr under the mask @addr,
+ * with no match on the source address.
+ */
+static bool rtl9602c_flower_dst_is(struct flow_rule *rule, const u8 *addr)
+{
+	struct flow_match_eth_addrs eth;
+
+	if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_ETH_ADDRS))
+		return false;
+
+	flow_rule_match_eth_addrs(rule, &eth);
+	return is_zero_ether_addr(eth.mask->src) &&
+	       ether_addr_equal(eth.mask->dst, addr) &&
+	       ether_addr_equal(eth.key->dst, addr);
+}
+
+/*
  * The storm class a flower rule's destination match names: the broadcast
- * address, all ones, or the multicast group bit alone, the least significant
- * bit of the first octet (IEEE 802.3, 3.2.3). A rule that matches the source
- * address names none. The rule's other keys are checked by
+ * address, all ones. The rule's other keys are checked by
  * rtl9602c_storm_rule_check().
  */
 static int rtl9602c_storm_class_of(struct flow_rule *rule)
 {
-	struct flow_match_eth_addrs eth;
 	static const u8 bcast[ETH_ALEN] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
-	static const u8 mcbit[ETH_ALEN] = { 0x01, 0x00, 0x00, 0x00, 0x00, 0x00 };
 
-	if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_ETH_ADDRS))
-		return -1;
+	return rtl9602c_flower_dst_is(rule, bcast) ? RTL9602C_STORM_BC : -1;
+}
 
-	flow_rule_match_eth_addrs(rule, &eth);
-	if (!is_zero_ether_addr(eth.mask->src))
-		return -1;
+/*
+ * Whether a flower rule's destination match is the group bit alone, the least
+ * significant bit of the first octet (IEEE 802.3, 3.2.3), which every
+ * multicast address carries and the broadcast address as well. No class
+ * polices those frames: the multicast class takes the groups that the address
+ * table holds and the unknown-multicast class the others (measured on this
+ * board), and broadcast is a class of its own, so a police of the group bit is
+ * refused (rtl9602c_flower_replace()).
+ */
+static bool rtl9602c_flower_is_group_bit(struct flow_rule *rule)
+{
+	static const u8 group[ETH_ALEN] = { 0x01, 0x00, 0x00, 0x00, 0x00, 0x00 };
 
-	if (ether_addr_equal(eth.mask->dst, bcast) &&
-	    ether_addr_equal(eth.key->dst, bcast))
-		return RTL9602C_STORM_BC;
-	if (ether_addr_equal(eth.mask->dst, mcbit) &&
-	    ether_addr_equal(eth.key->dst, mcbit))
-		return RTL9602C_STORM_MC;
-	return -1;
+	return rtl9602c_flower_dst_is(rule, group);
 }
 
 /*
@@ -3408,10 +3424,9 @@ static bool rtl9602c_flower_polices(struct flow_rule *rule)
 
 /*
  * A storm-control rule polices its whole class on its port, so it matches the
- * class and nothing else: the destination address of the broadcast and
- * multicast classes, the EtherType of the ARP class. Its one action polices in
- * packets a second at one rate, passing what conforms and dropping the rest,
- * as the meter does.
+ * class and nothing else: the destination address of the broadcast class, the
+ * EtherType of the ARP class. Its one action polices in packets a second at
+ * one rate, passing what conforms and dropping the rest, as the meter does.
  */
 static int rtl9602c_storm_rule_check(struct flow_rule *rule, unsigned int cls,
 				     struct netlink_ext_ack *extack)
@@ -3476,10 +3491,10 @@ wider:
 }
 
 /*
- * Each flower rule goes to one block: a broadcast or multicast destination, or
- * ARP, with one police action to storm control; one drop, trap or pass
- * action, on those frames too, to the ACL; a VLAN match with its vlan actions
- * to the classifier.
+ * Each flower rule goes to one block: a broadcast destination or ARP, with one
+ * police action, to storm control; one drop, trap or pass action, on those
+ * frames too, to the ACL; a VLAN match with its vlan actions to the
+ * classifier. A police of the multicast group bit is refused.
  */
 /*
  * A tag a VLAN rule names: its DEI is not matched, and its VID and priority
@@ -3973,6 +3988,12 @@ static int rtl9602c_flower_replace(struct rtl9602c_priv *p, int port,
 	const struct flow_action_entry *act;
 	int cls_id, err;
 
+	if (rtl9602c_flower_polices(rule) && rtl9602c_flower_is_group_bit(rule)) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "no storm class takes every frame with the group bit: police dst_mac ff:ff:ff:ff:ff:ff, and multicast with the devlink parameters storm_known_multicast_* and storm_unknown_multicast_*");
+		return -EOPNOTSUPP;
+	}
+
 	cls_id = rtl9602c_storm_class_of(rule);
 	if (cls_id < 0 && rtl9602c_flower_is_arp(rule))
 		cls_id = RTL9602C_STORM_ARP;
@@ -4118,13 +4139,15 @@ int rtl9602c_cls_flower_del(struct dsa_switch *ds, int port,
 /*
  * The devlink storm-control parameters, a packet rate and a port mask for each
  * class the flower rules do not reach: unknown unicast, unknown multicast,
- * DHCP, and IGMP with MLD.
+ * the multicast groups in the address table, DHCP, and IGMP with MLD.
  */
 const struct rtl9602c_storm_param_row rtl9602c_storm_param[] = {
 	{ RTL9602C_DEVLINK_PARAM_ID_STORM_UC_PORTS,   RTL9602C_STORM_UC,   false },
 	{ RTL9602C_DEVLINK_PARAM_ID_STORM_UC_RATE,    RTL9602C_STORM_UC,   true  },
 	{ RTL9602C_DEVLINK_PARAM_ID_STORM_UM_PORTS,   RTL9602C_STORM_UM,   false },
 	{ RTL9602C_DEVLINK_PARAM_ID_STORM_UM_RATE,    RTL9602C_STORM_UM,   true  },
+	{ RTL9602C_DEVLINK_PARAM_ID_STORM_MC_PORTS,   RTL9602C_STORM_MC,   false },
+	{ RTL9602C_DEVLINK_PARAM_ID_STORM_MC_RATE,    RTL9602C_STORM_MC,   true  },
 	{ RTL9602C_DEVLINK_PARAM_ID_STORM_DHCP_PORTS, RTL9602C_STORM_DHCP, false },
 	{ RTL9602C_DEVLINK_PARAM_ID_STORM_DHCP_RATE,  RTL9602C_STORM_DHCP, true  },
 	{ RTL9602C_DEVLINK_PARAM_ID_STORM_IGMP_PORTS, RTL9602C_STORM_IGMP, false },

@@ -17,13 +17,14 @@ ALL_TESTS="
 	test_an_address_is_dropped_in_the_switch
 	test_a_key_the_switch_cannot_match_is_refused
 	test_an_action_the_switch_cannot_do_is_refused
+	test_a_police_of_the_group_bit_is_refused
 	test_a_filter_goes_when_it_is_deleted
 "
 
 . "$(dirname "$0")/lib.sh"
 
 PREF=60001
-LAST=60005
+LAST=60006
 MADE=no
 
 cleanup()
@@ -95,6 +96,18 @@ test_an_action_the_switch_cannot_do_is_refused()
 		action mirred egress mirror dev pon
 	check_refused "a mirror" "rtl9602c:" || return 1
 	! installed $((PREF + 4)) || { mismatch "the refused filter" "left out" "there"; return 1; }
+}
+
+# The switch polices broadcast, known multicast and unknown multicast as three
+# classes, so a police of every frame with the group bit is refused, with words
+# that name the devlink parameters of the multicast classes.
+test_a_police_of_the_group_bit_is_refused()
+{
+	add $((PREF + 5)) flower skip_sw \
+		dst_mac 01:00:00:00:00:00/01:00:00:00:00:00 \
+		action police pkts_rate 200 pkts_burst 100 conform-exceed drop
+	check_refused "a police of the group bit" "storm_known_multicast_" || return 1
+	! installed $((PREF + 5)) || { mismatch "the refused filter" "left out" "there"; return 1; }
 }
 
 test_a_filter_goes_when_it_is_deleted()
