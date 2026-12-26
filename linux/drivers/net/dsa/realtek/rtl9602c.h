@@ -1585,8 +1585,8 @@ enum rtl9602c_ptp_tc {
 #define RTL9602C_QOS_REMARK_SRC		0x02a06c
 
 /*
- * Priority selection: sources weighted 0 to 7, the heaviest taken to decide
- * (not verified); SEL_IDX names the weight table in force.
+ * Priority selection: sources weighted 0 to 7, the heaviest deciding (measured
+ * on this board); SEL_IDX names the weight table in force.
  */
 #define RTL9602C_QOS_DSCP_TO_PRIO		0x01c0d4
 #define RTL9602C_QOS_PORT_PRIO		0x01c0f0
@@ -1594,10 +1594,17 @@ enum rtl9602c_ptp_tc {
 #define RTL9602C_QOS_PRIO_WEIGHT_SEL	0x01c0fc
 #define RTL9602C_QOS_PRIO_WEIGHT_SEL_IDX	BIT(0)
 
-/* The weight sources, 3 bits each; PORT's and PCP's are not verified. */
+/*
+ * The weight sources, 3 bits each at RTL9602C_QOS_PRIO_WEIGHT_SHIFT(source),
+ * and a table word's field of weight w for one; PORT's place is measured,
+ * PCP's is not verified.
+ */
 #define RTL9602C_QOS_PRIO_WEIGHT_PORT		0
 #define RTL9602C_QOS_PRIO_WEIGHT_PCP		1
 #define RTL9602C_QOS_PRIO_WEIGHT_DSCP		2
+#define RTL9602C_QOS_PRIO_WEIGHT_SHIFT(src)	(3 * (src))
+#define RTL9602C_QOS_PRIO_WEIGHT_OF(src, w)	\
+	((u32)(w) << RTL9602C_QOS_PRIO_WEIGHT_SHIFT(src))
 #define RTL9602C_QOS_PRIO_WEIGHT_MAX		7
 
 /* Priorities, DSCPs, and the maps' packing. */

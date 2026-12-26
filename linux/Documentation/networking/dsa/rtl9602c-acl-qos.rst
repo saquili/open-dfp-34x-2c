@@ -363,8 +363,10 @@ full chip reset leaves it (see "Setup for these blocks").
        port 1 ``0x00249000``, port 2 ``0x006d2240``, port 3 ``0x00fac688``),
        every queue strict at weight 1 and under no packet rate, the shaper and
        the policer at their highest rate; the DSCP map, the port-priority word
-       and the priority-selection weights at 0. The ACL templates are left: no
-       rule names one until the driver writes it again.
+       and the priority-selection weights at 0, but for the weights of the PCP
+       and of the port source, which setup sets (see "Priority selection and
+       the DCB maps"). The ACL templates are left: no rule names one until the
+       driver writes it again.
      - M
      - The ``qos`` view read these values after a reset by the watchdog, which
        is a full chip reset, on a kernel that writes none of them; ``cf`` then
@@ -2428,7 +2430,9 @@ scheduler").
 The driver sets these through DCB. ``dcb app add ... dscp-prio`` writes an entry
 of the DSCP map, ``dcb app add ... default-prio`` sets the default priority of
 the port, and ``dcb apptrust`` sets the weights of PCP and DSCP, which fixes the
-order in which they are trusted::
+order in which they are trusted. Setup trusts the PCP alone, and gives the port
+source the lightest weight, so that a frame no trusted source decides takes its
+port's default priority::
 
     dcb apptrust set dev sfp order pcp dscp
     dcb app add dev sfp dscp-prio 46:5
@@ -2454,23 +2458,42 @@ the priority-to-queue map turns it into a queue.
    * - The switch gives each frame an internal priority, one of
        ``RTL9602C_QOS_PRIO_COUNT`` (8), taken from sources (the ingress port,
        the 802.1Q PCP, the DSCP and others that the driver does not use), each
-       with a 3-bit weight; weight 0 means the source is not consulted. All
-       weights read 0 out of reset. An untagged frame is then priority 0, and a
-       tagged one takes the priority of its PCP.
+       with a 3-bit weight. All weights read 0 out of reset, and then a tagged
+       frame takes the priority of its PCP, and a frame whose DSCP the map
+       gives a priority takes that priority as well: no order of ``dcb
+       apptrust`` describes it, while the weights read as no source trusted.
      - M
      - After ``dcb apptrust set dev sfp order pcp dscp`` and ``dcb app add dev
        sfp dscp-prio 46:5``, frames with DSCP 46 were captured with internal
        priority 5 and the same frames with DSCP 0 with priority 0. With no
        weight set, tagged frames with PCP 3 and with PCP 0 were remarked by
        entries 3 and 0 of the remark map, which takes the internal priority
-       (next rows); with the port's default priority at 4, whose weight the
-       driver sets to 1, both by entry 4.
+       (next rows); with the port's default priority at 4 and the port source
+       at weight 1, both by entry 4. With no weight set, 500 echo requests to
+       the stick from the host side, tagged with PCP 0 and carrying DSCP 10,
+       arrived on the CPU's ring of priority 7 under ``dscp-prio 10:7`` (see
+       the *CPU port* page for the rings).
    * - Of several sources that apply to a frame, the one with the heaviest
-       weight decides its priority.
-     - I
-     - The driver depends on it for the order in ``dcb apptrust``. A tagged
-       frame with a PCP and a DSCP that map to different priorities, captured
-       under both orders, would confirm it.
+       weight decides its priority, and a source of weight 0 is left out while
+       another source has a weight.
+     - M
+     - The echo requests of the previous row, under ``dscp-prio 10:7``: with
+       PCP at 7 and DSCP at 6 they took priority 0, with DSCP at 7 and PCP at 6
+       priority 7, with DSCP at 7 and the port source at 1 priority 7, and with
+       the port source at 1 alone the port's default priority, 0 or 7 as set.
+   * - Setup writes the first weight table with the PCP at
+       ``RTL9602C_QOS_PRIO_WEIGHT_MAX`` (7), the port source at 1 and every
+       other source at 0, and puts that table in force
+       (``rtl9602c_pri_reset()``): a tagged frame takes the priority of its
+       PCP, as out of reset, the DSCP map applies once DSCP is trusted, a frame
+       no trusted source decides takes its port's default priority, and ``dcb
+       apptrust`` reads ``pcp``. The order belongs to no port, so the first
+       port to set one owns it (below).
+     - T
+     - The KUnit case ``rtl9602c_test_pri_reset`` writes every map, weight and
+       the table index first, and reads the weights, the maps and the order
+       after setup's writes, after an order of DSCP alone, after an empty order
+       and after a default priority.
    * - ``RTL9602C_QOS_PRIO_WEIGHT`` (``0x01c0f4``) is two weight tables, one
        word each; ``RTL9602C_QOS_PRIO_WEIGHT_SEL`` (``0x01c0fc``) bit 0,
        ``RTL9602C_QOS_PRIO_WEIGHT_SEL_IDX``, names the one in force. The driver
@@ -2479,12 +2502,16 @@ the priority-to-queue map turns it into a queue.
      - T
      - The scheduling checks, whose two traffic classes differ only in DSCP,
        share the port as the priorities of the DSCP map ask.
-   * - ``RTL9602C_QOS_PRIO_WEIGHT_PCP`` is s = 1 and
-       ``RTL9602C_QOS_PRIO_WEIGHT_PORT`` s = 0.
-     - I
-     - They have been written and read back only. A tagged frame classified by
-       PCP under ``dcb apptrust ... order pcp``, and an untagged one by the port
-       default priority, would confirm them.
+   * - ``RTL9602C_QOS_PRIO_WEIGHT_PORT`` is s = 0 and
+       ``RTL9602C_QOS_PRIO_WEIGHT_PCP`` s = 1.
+     - M, I
+     - M, the port source: with weight 1 at bits 2 to 0 and no other weight,
+       the echo requests of the first row took the port's default priority, 0
+       or 7 as set. I, the PCP: with weight 7 at bits 5 to 3 frames of PCP 0
+       took priority 0 over the DSCP map's 7, which a source at s = 1 other
+       than the PCP could also have given them. A tagged frame of PCP 3
+       classified as 3 under setup's weights, as ``data.pcp-rewrite`` needs,
+       would confirm it.
    * - The priority maps pack ten 3-bit entries into a word
        (``RTL9602C_QOS_MAP_PER_WORD``, ``RTL9602C_QOS_MAP_ENTRY_BITS``): entry i
        is in word i/10 at bits 3(i mod 10) + 2 to 3(i mod 10).
@@ -2504,13 +2531,13 @@ the priority-to-queue map turns it into a queue.
      - RFC 2474, section 3; IEEE 802.1Q, clause 9.6.
    * - ``RTL9602C_QOS_PORT_PRIO`` (``0x01c0f0``): each port's default priority,
        3 bits per port in one word, all 0 out of reset. ``dcb`` default priority
-       writes the port's entry and, if the port source's weight is 0, sets it to
-       1, the lightest, so that the default applies and any trusted source
-       outranks it.
-     - I
-     - They have been written and read back only. An untagged frame without DSCP
-       trust on a port with default priority 5, captured with priority 5, would
-       confirm them.
+       writes the port's entry; the port source weighs 1 from setup, the
+       lightest, so that the default applies to a frame no trusted source
+       decides and any trusted source outranks it.
+     - M
+     - ``dcb app add dev sfp default-prio 7`` with no source trusted gave the
+       echo requests of the first row priority 7, and with DSCP trusted and
+       ``dscp-prio 10:0`` priority 0.
    * - ``dcb apptrust``: the weight table is switch-wide, so the first port to
        set an order owns it and another port asking for a different order is
        refused (``-EOPNOTSUPP``). PCP and DSCP only, at most

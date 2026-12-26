@@ -4,10 +4,12 @@
  * this file when CONFIG_NET_DSA_RTL9602C_KUNIT_TEST is set: the NAPT hashes,
  * the fields of the engine's table entries, the records of the flows it
  * carries, the action of an ACL rule, the numbers of a GEM port's limit, and
- * the tag operations and the classifier entries of the VLAN rules.
+ * the tag operations and the classifier entries of the VLAN rules. Over a
+ * register window in memory: the priority selection that setup leaves.
  */
 
 #include <kunit/test.h>
+#include <linux/vmalloc.h>
 
 /*
  * The worked example of Documentation/networking/dsa/rtl9602c-l3-nat.rst: the
@@ -1578,6 +1580,93 @@ static void rtl9602c_test_vlan_etype(struct kunit *test)
 			-EOPNOTSUPP);
 }
 
+/*
+ * A switch whose register window is memory, every register reading 0 as out
+ * of reset, for the functions that program the QoS and storm-control
+ * registers; the window reaches past the last meter, the highest of them.
+ */
+#define TEST_WINDOW	(RTL9602C_METER_CFG_LO(RTL9602C_METER_COUNT - 1) + 4)
+
+KUNIT_DEFINE_ACTION_WRAPPER(rtl9602c_test_vfree, vfree, const void *);
+
+static struct rtl9602c_priv *rtl9602c_test_regs_priv(struct kunit *test)
+{
+	struct rtl9602c_priv *p;
+	unsigned int i;
+	void *window;
+
+	p = kunit_kzalloc(test, sizeof(*p), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, p);
+	window = vzalloc(TEST_WINDOW);
+	KUNIT_ASSERT_NOT_NULL(test, window);
+	KUNIT_ASSERT_EQ(test, kunit_add_action_or_reset(test, rtl9602c_test_vfree,
+							window), 0);
+	p->reg = (__force void __iomem *)window;
+	mutex_init(&p->meter_lock);
+	for (i = 0; i < ARRAY_SIZE(p->storm_meter); i++)
+		p->storm_meter[i] = -1;
+	p->cpu_meter = -1;
+	p->apptrust_port = -1;
+	return p;
+}
+
+/*
+ * Setup leaves the PCP trusted at weight 7, the port source at 1 and the DSCP
+ * map empty in the first weight table, whatever a kernel before left in the
+ * maps, the weights and the index of the table in force, and `dcb apptrust`
+ * reads `pcp`. An order of DSCP alone and an empty one keep the port source
+ * at 1, and so does a port's default priority.
+ */
+static void rtl9602c_test_pri_reset(struct kunit *test)
+{
+	struct rtl9602c_priv *p = rtl9602c_test_regs_priv(test);
+	u8 sel[RTL9602C_APPTRUST_MAX];
+	struct dsa_switch *ds;
+	unsigned int i;
+	int nsel;
+
+	ds = kunit_kzalloc(test, sizeof(*ds), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, ds);
+	ds->priv = p;
+
+	for (i = 0; i < DIV_ROUND_UP(RTL9602C_QOS_DSCP_COUNT,
+				     RTL9602C_QOS_MAP_PER_WORD); i++)
+		rtl9602c_w(p, RTL9602C_QOS_DSCP_TO_PRIO + 4 * i, 0x3fffffff);
+	rtl9602c_w(p, RTL9602C_QOS_PORT_PRIO, 0xfff);
+	rtl9602c_w(p, RTL9602C_QOS_PRIO_WEIGHT, 0x1ff);
+	rtl9602c_w(p, RTL9602C_QOS_PRIO_WEIGHT + 4, 0x1ff);
+	rtl9602c_w(p, RTL9602C_QOS_PRIO_WEIGHT_SEL,
+		   RTL9602C_QOS_PRIO_WEIGHT_SEL_IDX);
+
+	rtl9602c_pri_reset(p);
+	KUNIT_EXPECT_EQ(test, rtl9602c_r(p, RTL9602C_QOS_PRIO_WEIGHT_SEL), 0U);
+	KUNIT_EXPECT_EQ(test, rtl9602c_r(p, RTL9602C_QOS_PRIO_WEIGHT), 0x39U);
+	KUNIT_EXPECT_EQ(test, rtl9602c_r(p, RTL9602C_QOS_PRIO_WEIGHT + 4), 0U);
+	KUNIT_EXPECT_EQ(test, rtl9602c_r(p, RTL9602C_QOS_PORT_PRIO), 0U);
+	for (i = 0; i < RTL9602C_QOS_DSCP_COUNT; i++)
+		KUNIT_EXPECT_EQ(test, rtl9602c_port_get_dscp_prio(ds, 0, i), 0);
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_get_apptrust(ds, 0, sel, &nsel), 0);
+	KUNIT_ASSERT_EQ(test, nsel, 1);
+	KUNIT_EXPECT_EQ(test, sel[0], DCB_APP_SEL_PCP);
+
+	sel[0] = IEEE_8021QAZ_APP_SEL_DSCP;
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_set_apptrust(ds, 0, sel, 1), 0);
+	KUNIT_EXPECT_EQ(test, rtl9602c_pri_weight_get(p, RTL9602C_QOS_PRIO_WEIGHT_PORT),
+			1);
+	KUNIT_EXPECT_EQ(test, rtl9602c_pri_weight_get(p, RTL9602C_QOS_PRIO_WEIGHT_PCP),
+			0);
+	KUNIT_EXPECT_EQ(test, rtl9602c_pri_weight_get(p, RTL9602C_QOS_PRIO_WEIGHT_DSCP),
+			RTL9602C_QOS_PRIO_WEIGHT_MAX);
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_set_apptrust(ds, 0, sel, 0), 0);
+	KUNIT_EXPECT_EQ(test, rtl9602c_r(p, RTL9602C_QOS_PRIO_WEIGHT), 1U);
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_get_apptrust(ds, 0, sel, &nsel), 0);
+	KUNIT_EXPECT_EQ(test, nsel, 0);
+
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_set_default_prio(ds, 2, 5), 0);
+	KUNIT_EXPECT_EQ(test, rtl9602c_port_get_default_prio(ds, 2), 5);
+	KUNIT_EXPECT_EQ(test, rtl9602c_r(p, RTL9602C_QOS_PRIO_WEIGHT), 1U);
+}
+
 static struct kunit_case rtl9602c_offload_test_cases[] = {
 	KUNIT_CASE(rtl9602c_test_napt_example),
 	KUNIT_CASE(rtl9602c_test_napt_rem_hash),
@@ -1608,6 +1697,7 @@ static struct kunit_case rtl9602c_offload_test_cases[] = {
 	KUNIT_CASE(rtl9602c_test_vlan_two_tags),
 	KUNIT_CASE(rtl9602c_test_vlan_two_tags_flow),
 	KUNIT_CASE(rtl9602c_test_vlan_etype),
+	KUNIT_CASE(rtl9602c_test_pri_reset),
 	{ }
 };
 
